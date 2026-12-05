@@ -1,5 +1,5 @@
 /**
- * @fileoverview DOCX（OOXMLパッケージ）用の最小限のZIP書き出し。実行境界: Node（CLI）。
+ * @fileoverview DOCX（OOXMLパッケージ）とEPUB用の最小限のZIP書き出し。実行境界: Node（CLI）。
  * 依存パッケージを増やさないよう、圧縮はNode標準のzlib（deflate raw）だけを使う。
  * 同じ入力から同じバイト列を出すため、各エントリーの更新日時はZIPで表せる最小値（1980-01-01 00:00）に固定する。
  * ZIP64は扱わないため、エントリー数65535件・各サイズ4GiBを超える場合は例外を投げる。
@@ -12,6 +12,8 @@ export interface ZipEntry {
     name: string;
     /** 内容。文字列はUTF-8で書き込む。 */
     data: string | Uint8Array;
+    /** 無圧縮で格納するか。省略時は画像（PNG・JPEG・GIF）だけ無圧縮。EPUBの`mimetype`は無圧縮が必須。 */
+    store?: boolean;
 }
 
 /** CRC-32（IEEE 802.3）の表。初回の計算時に作る。 */
@@ -60,10 +62,10 @@ export function createZip(entries: readonly ZipEntry[]): Buffer {
         names.add(entry.name);
         const name = Buffer.from(entry.name, 'utf8');
         const raw = typeof entry.data === 'string' ? Buffer.from(entry.data, 'utf8') : Buffer.from(entry.data);
-        const store = /\.(?:png|jpe?g|gif)$/i.test(entry.name);
+        const store = entry.store ?? /\.(?:png|jpe?g|gif)$/i.test(entry.name);
         const body = store ? raw : deflateRawSync(raw);
         if (raw.length > ZIP32_LIMIT || body.length > ZIP32_LIMIT || offset > ZIP32_LIMIT) {
-            throw new Error('DOCX package is too large.');
+            throw new Error('The output package is too large.');
         }
         const crc = crc32(raw);
         const method = store ? 0 : 8;
@@ -99,7 +101,7 @@ export function createZip(entries: readonly ZipEntry[]): Buffer {
         offset += local.length + name.length + body.length;
     }
     const centralSize = centrals.reduce((sum, part) => sum + part.length, 0);
-    if (offset > ZIP32_LIMIT || centralSize > ZIP32_LIMIT) throw new Error('DOCX package is too large.');
+    if (offset > ZIP32_LIMIT || centralSize > ZIP32_LIMIT) throw new Error('The output package is too large.');
     const end = Buffer.alloc(22);
     end.writeUInt32LE(0x06054B50, 0);
     end.writeUInt16LE(entries.length, 8);

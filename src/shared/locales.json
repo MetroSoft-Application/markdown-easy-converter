@@ -3332,7 +3332,7 @@
     },
     "internal": {
       "concurrentEditsOverlap": "Gleichzeitige Änderungen überschneiden sich.",
-      "rootNotFound": "Das Markdown-Easy-Visual-Editor-Stammelement wurde nicht gefunden."
+      "rootNotFound": "Das Stammelement von Markdown Easy Visual Editor wurde nicht gefunden."
     }
   },
   "es": {

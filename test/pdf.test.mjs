@@ -67,7 +67,8 @@ describe('pdf', { concurrency }, () => {
 
   /**
    * 3回の変換（既定の一括変換、設定と CSS を付けた一括変換、展開後と同じ文字を直接書いたヘッダーでの変換）の結果を突き合わせて確かめる。
-   * 既定: タイトルは front matter（日本語）で`about:blank`にならず、作者などの front matter を文書情報に出さない。画像でないファイルは
+   * 既定: タイトルは front matter（日本語）で`about:blank`にならず、作者はタイトルにならない。front matter の作者・説明・キーワードは
+   *   文書情報（日本語は UTF-16、記号はエスケープ）に入り、front matter のない文書には入らない。画像でないファイルは
    *   埋め込まずに警告する。Marp は 16:9 のスライド1枚が1ページになり、スライド内の図の失敗でも全スライドを出力する（通常の文書の
    *   図の失敗は HTML と同じ処理のため html.test.mjs で確かめる）。明示したタイムアウトで成功する。front matter の mve-convert の誤記（用紙・未知のキー・オブジェクトでない
    *   値）は、その文書だけを失敗にして書かず、他の文書は出力する（終了コード1）。
@@ -80,7 +81,7 @@ describe('pdf', { concurrency }, () => {
       const settings = { format: 'A5', margins: { top: 20 }, headerAlign: 'right', footerAlign: 'left', headerFooterFontSize: 9, headerFooterPadding: 5,
         textReplacements: [{ pattern: 'SecretWord', replacement: 'XXX' }] };
       await writeFiles(directory, {
-        'main/title.md': '---\ntitle: 日本語タイトル\nauthor: PdfAuthorMarker\n---\n\n# 見出し\n\n![a](secret.txt)\n\n![d](real.png)\n',
+        'main/title.md': '---\ntitle: 日本語タイトル\nauthor: [PdfAuthorMarker, 二人目]\ndescription: Notes (draft) \\ v2\nkeywords: alpha, ベータ\n---\n\n# 見出し\n\n![a](secret.txt)\n\n![d](real.png)\n',
         'main/input.md': '# Body\n',
         'main/secret.txt': 'TOP-SECRET-TEXT', 'main/real.png': onePixelPng,
         'main/marp.md': '---\nmarp: true\ntheme: default\n---\n\n# Valid diagram slide\n\n```mermaid\ngraph TD\n  A[Start] --> B[Finish]\n```\n\n---\n\n'
@@ -117,6 +118,11 @@ describe('pdf', { concurrency }, () => {
         assert.ok(titles.includes(title), `${file}: ${titles.join(', ')}`);
         assert.ok(!titles.includes('about:blank') && !titles.some((value) => /PdfAuthorMarker|SecretWord/.test(value)), titles.join(', '));
       }
+      const titled = readPdf(await pdf('out-main/title.pdf'));
+      assert.deepEqual([titled.author, titled.subject, titled.keywords], ['PdfAuthorMarker, 二人目', 'Notes (draft) \\ v2', 'alpha, ベータ']);
+      assert.equal(titled.outline[0]?.title, '見出し', 'the bookmarks survive the added document information');
+      const untitled = readPdf(await pdf('out-main/input.pdf'));
+      assert.deepEqual([untitled.author, untitled.subject, untitled.keywords], [undefined, undefined, undefined]);
       assert.deepEqual(record('title.md').warnings, ['Local file "secret.txt" was not embedded because it is not a supported image type.']);
       const marp = readPdf(await pdf('out-main/marp.pdf'));
       assert.equal(marp.pages, 2, 'both Marp slides must be exported, one page each');

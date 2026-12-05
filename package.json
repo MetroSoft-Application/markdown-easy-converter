@@ -1,6 +1,6 @@
 {
   "name": "@metrosoft/markdown-easy-converter",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "CLI for converting Markdown, Textile, and Marp documents to HTML, PDF, and DOCX",
   "keywords": [
     "markdown",
@@ -34,6 +34,7 @@
     "dist/markdown-fallback.js",
     "dist/output-replacements.js",
     "dist/docx-extract.js",
+    "dist/syntax-conversion.cjs",
     "dist/third-party-licenses/**",
     "browsers.json"
   ],
@@ -62,7 +63,7 @@
     "prepack": "npm run build",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && npm run test:run",
-    "test:run": "node --test test/cli.test.mjs test/html.test.mjs test/pdf.test.mjs test/docx.test.mjs test/merge.test.mjs test/print-assets.test.mjs",
+    "test:run": "node --test test/cli.test.mjs test/html.test.mjs test/pdf.test.mjs test/docx.test.mjs test/epub.test.mjs test/merge.test.mjs test/print-assets.test.mjs test/syntax-conversion.test.mjs",
     "test:package": "node scripts/package-smoke.mjs"
   }
 }

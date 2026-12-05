@@ -17,6 +17,7 @@ import { getMessages, type SupportedLanguage } from './shared/messages';
 import { DEFAULT_FONT_FAMILY_STACK, fontFamilyForCss } from './shared/fontFamily';
 import { localImageRejection, warnLocalFile, type LocalImagePolicy } from './localFiles';
 import { LITERAL_BRACE } from './documentMetadata';
+import { addPdfDocumentInfo, type PdfDocumentInfo } from './pdfInfo';
 
 /**
  * PDF出力へ渡すHTML、CSS、設定、保存先をまとめた要求。
@@ -52,6 +53,8 @@ export interface PdfExportRequest {
     preferCssPageSize?: boolean;
     /** 組み込みの印刷CSSより後ろに追加し、上書きできるようにする利用者のCSS。 */
     customCss?: string;
+    /** PDFの文書情報に加える作成者・説明・キーワード（front matterの値）。省略時はタイトルだけ。 */
+    info?: PdfDocumentInfo;
     /** ローカル画像の読み込み方針と警告の通知先。省略時は場所を制限せず標準エラーへ通知する。 */
     imagePolicy?: LocalImagePolicy;
     /** ブラウザー起動の待機時間（ミリ秒）。省略時は既定の5秒。 */
@@ -292,7 +295,14 @@ export async function renderPdfWithProfile(
             abortContext
         );
         profile.onStage?.('pdf-ready', pdf.length);
-        return pdf;
+        if (!request.info) return pdf;
+        try {
+            return addPdfDocumentInfo(pdf, request.info);
+        } catch (error) {
+            // 文書情報を加えられなくても本文のPDFは正しいため、出力は止めずに警告する。
+            (request.imagePolicy?.onWarning ?? console.warn)(`The author, description, and keywords were not added to the PDF (${(error as Error).message}).`);
+            return pdf;
+        }
     } finally {
         request.signal?.removeEventListener('abort', abortContext);
         await closeContext();
@@ -673,11 +683,11 @@ async function launchPdfBrowser(language: SupportedLanguage, browserPath: string
 }
 
 /**
- * PDFから不要または危険な情報を除去する。
- * @param value - PDF出力前に危険な要素や属性を除去するHTML本文。
-
+ * HTML本文からスクリプト・イベント属性・javascript URLを除去する。PDFとEPUB（src/epub.ts）で使う。
+ * @param value - 描画済みのHTML本文。
+ * @returns 除去後のHTML本文。
  */
-function stripUnsafeMarkup(value: string): string {
+export function stripUnsafeMarkup(value: string): string {
     // スクリプト・イベント属性・javascript URLを取り除き、PDFへ渡すHTMLを無害化する。
     return value
         .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
@@ -773,6 +783,15 @@ const PRINT_CSS = `
 `;
 
 /**
+ * 白い紙面で使う見出しの色。PDFとEPUB（src/epub.ts）で同じ色にする。
+ * @param editorTheme - 見出しの色のテーマ。未指定時はダークテーマ。
+ * @returns CSSの色。
+ */
+export function printHeadingColor(editorTheme: EditorTheme = 'dark'): string {
+    return editorTheme === 'light' ? '#0969da' : '#0550ae';
+}
+
+/**
  * PDF本文の文字設定とテーマ別見出し色を適用する印刷CSSを生成する。
  * @param options - PDF本文のフォント、文字サイズ、行高、段落間隔を指定する正規化済み設定。
  * @param editorTheme - 白いPDF用紙上で見出しを判読できる色を選ぶテーマ。未指定時はダークテーマ。
@@ -785,7 +804,7 @@ function printOptionsCss(
 ): string {
     const fontFamily = sanitizeCssFontFamily(options.fontFamily);
     const headings = options.headingFontSizes;
-    const headingColor = editorTheme === 'light' ? '#0969da' : '#0550ae';
+    const headingColor = printHeadingColor(editorTheme);
     return `
   body, .mve-print { font-family: ${fontFamily}; font-size: ${options.bodyFontSize}pt; line-height: ${options.lineHeight}; }
   .mve-print .rendered-markdown { font-size: inherit; line-height: inherit; }

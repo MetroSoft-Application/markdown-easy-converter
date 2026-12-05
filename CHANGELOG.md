@@ -30,3 +30,8 @@
 ## 0.3.2
 
 - Adds `--merge` to combine several documents into one PDF or DOCX.
+
+## 0.3.3
+
+- `--format md|textile` now converts like the editor, checking that the rendering is kept.
+- Adds `--format epub`, and PDF and EPUB metadata from front matter author and keywords.

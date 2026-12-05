@@ -1,6 +1,7 @@
 /**
  * @fileoverview 公開予定の tarball を npm の通常ライフサイクルで作成し、隔離したプロジェクトで実行する。
- * ソースツリーではなくインストール済みの CLI から HTML / PDF / Marp とファイルへの影響を確認する。
+ * ソースツリーではなくインストール済みの CLI から HTML / PDF / Marp と記法変換（別ファイルの dist/syntax-conversion.cjs を
+ * 実行時に読み込む）、ファイルへの影響を確認する。
  * CI の時間を短くするため、ブラウザーを使う変換は2回（HTML、PDF と Marp の PDF の一括変換）にまとめ、ビルドは npm pack の
  * prepack の1回だけにする（CI ではこの後に `npm run test:run`でテストを実行し、ビルドを繰り返さない）。
  */
@@ -85,7 +86,7 @@ function inspectPack(pack, metadata) {
   for (const required of [
     'package.json', 'README.md', 'LICENSE.md', 'browsers.json',
     'dist/mve-convert.cjs', 'dist/print-assets.css', 'dist/pele-render-worker.js',
-    'dist/markdown-fallback.js', 'dist/output-replacements.js', 'dist/docx-extract.js',
+    'dist/markdown-fallback.js', 'dist/output-replacements.js', 'dist/docx-extract.js', 'dist/syntax-conversion.cjs',
     'dist/third-party-licenses/README.md',
   ]) assert.ok(files.has(required), `missing package file: ${required}`);
   assert.ok([...files].some((file) => file.includes('/playwright-core@') && /LICENSE/i.test(file)),
@@ -202,6 +203,12 @@ async function main() {
       assert.equal((await readFile(path.join(pdfDirectory, name))).toString('ascii', 0, 5), '%PDF-', name);
     }
 
+    // 記法変換は、CLI本体とは別の配布ファイル（dist/syntax-conversion.cjs）を実行時に読み込む。導入先でそのファイルが
+    // 見つかり、消費者側の node_modules に頼らずに変換前後の描画を比べられることを確かめる（ブラウザーは使わない）。
+    const textile = path.join(project, 'generated', 'document.textile');
+    await runCli(cli, [source, '--format', 'textile', '--output', textile, '--no-config']);
+    assert.match(await readFile(textile, 'utf8'), /^h1\. Package smoke/);
+
     console.log(JSON.stringify({
       package: `${metadata.name}@${metadata.version}`,
       node: process.version,
@@ -214,7 +221,7 @@ async function main() {
       largestFiles: [...packed.files].sort((left, right) => right.size - left.size)
         .slice(0, 3).map((file) => ({ path: file.path, bytes: file.size })),
       runtimeDependencies: Object.keys(installedMetadata.dependencies ?? {}),
-      installedCli: 'linked HTML with an embedded image and outline, output protection, PDF and Marp PDF without runtime dependencies, version, bin shim',
+      installedCli: 'linked HTML with an embedded image and outline, output protection, PDF and Marp PDF without runtime dependencies, Markdown to Textile, version, bin shim',
     }, null, 2));
   } finally {
     await removeTemporaryDirectory(temporary);

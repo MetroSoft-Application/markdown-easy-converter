@@ -27,6 +27,7 @@ describe('cli', { concurrency }, () => {
     for (const [argv, format] of [
       [['a.md', '-o', 'a.PDF'], 'pdf'], [['a.md', '-o', 'a.htm'], 'html'], [['a.md', '-o', 'a.pdf', '--format', 'html'], 'html'],
       [['a.md', '-o', 'a.DOCX'], 'docx'], [['a.md', '-o', 'a.docx', '--format', 'pdf'], 'pdf'], [['a.textile', '-o', 'a.MD'], 'md'],
+      [['a.md', '-o', 'a.EPUB'], 'epub'], [['a.md', '-o', 'a.epub', '--format', 'pdf'], 'pdf'],
       [['a.textile', '-o', 'a.markdown'], 'md'], [['a.md', '-o', 'a.textile'], 'textile'],
     ]) {
       assert.equal(parseArguments(argv).format, format, argv.join(' '));
@@ -34,7 +35,7 @@ describe('cli', { concurrency }, () => {
     assert.equal(parseArguments(['a.md', '--format', 'html', '--watch']).watch, true);
     assert.equal(parseArguments(['a.md', 'b.md', '--merge', '-o', 'b.docx', '--title', 'T']).merge, true);
     assert.equal(parseArguments(['-h']), undefined);
-    const required = /--format html\|pdf\|docx\|md\|textile is required/;
+    const required = /--format html\|pdf\|docx\|epub\|md\|textile is required/;
     for (const [argv, message] of [
       [['a.md'], required], [['a.md', '-o', 'a.txt'], required], [['a.md', '-o', 'a.doc'], required],
       [['a.md', '--format', 'unknown'], /Invalid format/], [['a.md', '--format', 'word'], /Invalid format/],
@@ -56,7 +57,7 @@ describe('cli', { concurrency }, () => {
       [['a.md', '--format', 'html', '--language', 'xx'], /Invalid language/],
       [['a.md', '--format', 'html', '--theme', 'blue'], /Invalid theme/],
       [['a.md', '--format', 'html', '--mermaid-theme', 'forest'], /Invalid Mermaid theme/],
-      [['a.md', '--merge', '-o', 'x.html'], /Invalid --merge: it supports --format pdf and docx only/],
+      [['a.md', '--merge', '-o', 'x.html'], /Invalid --merge: it supports --format pdf, docx, and epub only/],
       [['a.md', '--merge', '--format', 'pdf'], /Invalid --merge: name the merged file with -o/],
       [['-', '--merge', '--format', 'pdf', '-o', 'x.pdf'], /Invalid --merge: it cannot be combined with standard input/],
     ]) {
@@ -189,7 +190,8 @@ describe('cli', { concurrency }, () => {
   });
 
   /**
-   * --format md|textile が描画せずに記法だけを書き換え、改行コード・BOM・入力を保つことと、設定ファイルの自動検出を検証する。
+   * --format md|textile がブラウザーを使わずに記法を書き換え（比較用の描画は同じプロセス内で行う）、改行コード・BOM・入力を保つことと、
+   * 設定ファイルの自動検出を検証する。
    * ブラウザーを使わない（存在しないブラウザーを指定しても成功する）。
    * 回帰リスク: CRLF が LF になる、BOM が消える・増える、同じ記法への変換で入力を上書きする、同じ意味の記法がない行を
    * 黙って変える、--strict で出力を書かない、自動検出した設定の誤りでどのファイルか分からない、--no-config・--config が効かない、
@@ -229,7 +231,7 @@ describe('cli', { concurrency }, () => {
         runWithoutBrowser(['doc.textile', '--format', 'md', '--no-config'], { cwd: directory }),
       ]);
       assert.match(toTextile.stdout, /^h1\. Note\n/);
-      assert.match(toTextile.stderr, /Line\(s\) \d+(, \d+)* use syntax that has no exact equivalent/);
+      assert.match(toTextile.stderr, /^Line\(s\) \d+(, \d+)* use syntax that has no exact equivalent/m);
       assert.equal(strict.code, 1);
       assert.match(strict.stderr, /treated as errors by --strict/);
       assert.ok(await readFile(path.join(directory, 'note.textile'), 'utf8'), '--strict still writes the output');
@@ -240,6 +242,100 @@ describe('cli', { concurrency }, () => {
       assert.match(sameExplicit.stderr, /is already Markdown/);
       assert.equal(exists.code, 1);
       assert.match(exists.stderr, /Output already exists/);
+    });
+  });
+
+  /**
+   * --format md|textile が拡張機能の変換タブと同じ検証付き変換（変換前後の描画を比べて候補を選ぶ）を使うことを検証する。
+   * - 描画が変わらない退避は付けない（Textileの対にならない`*`をMarkdownで`\*`にしない）。
+   * - 脚注を含むTextile（描画単位ごとに描画して比べる）も、警告なしでMarkdownの脚注へ写す。
+   * - 警告は、変換器が「同じ意味の記法がない」と報告した変換を使った行と、描画の比較で最初に違いが出た行を合わせ、
+   *   front matterを含む原文の行番号で示す（Textileのコメントになりメタデータとして働かなくなるfront matterの行も、
+   *   変更前と同じく警告する）。
+   * - 描画器が例外を出す文書（深い入れ子でのスタック超過）でも止めずに記法の変換だけで書き込み、確かめられなかったことを警告する。
+   *   `--strict`では終了コード1で、出力は書く。
+   * 回帰リスク: 規則だけの変換へ戻って不要な退避や警告が増える、変換器の報告行が警告から消える、front matterの行数だけ
+   * 警告の行番号がずれる、描画の失敗で変換が止まる。
+   */
+  test('syntax conversion verifies the rendered result like the editor conversion', async () => {
+    await withDirectory(async (directory) => {
+      await writeFiles(directory, {
+        'escape.textile': 'An unmatched * marker and @code@.\n',
+        'footnote.textile': 'Text[1] here.\n\nfn1. The note.\n',
+        'front.md': '---\ntitle: x\n---\n\n# T\n\nText.\n\n> a\n> > nested\n',
+        'deep.md': '>'.repeat(3000) + ' deep\n',
+      });
+      const [escape, footnote, front, deep] = await Promise.all([
+        runWithoutBrowser(['escape.textile', '--format', 'md', '-o', '-', '--no-config'], { cwd: directory }),
+        runWithoutBrowser(['footnote.textile', '--format', 'md', '-o', '-', '--no-config'], { cwd: directory }),
+        runWithoutBrowser(['front.md', '--format', 'textile', '-o', '-', '--no-config'], { cwd: directory }),
+        runWithoutBrowser(['deep.md', '--format', 'textile', '--strict', '--no-config'], { cwd: directory }),
+      ]);
+      assert.equal(escape.code, 0, escape.stderr);
+      assert.equal(escape.stdout, 'An unmatched * marker and `code`.\n');
+      assert.equal(escape.stderr, '');
+      assert.equal(footnote.code, 0, footnote.stderr);
+      assert.equal(footnote.stdout, 'Text[^1] here.\n\n[^1]: The note.\n');
+      assert.equal(footnote.stderr, '');
+      assert.equal(front.code, 0, front.stderr);
+      assert.equal(front.stdout, '###. ---\ntitle: x\n---\n\nh1. T\n\nText.\n\nbq.. a\n\nnested\n');
+      assert.equal(front.stderr.trim(), 'Line(s) 1, 2, 3, 9, 10 use syntax that has no exact equivalent and may render differently after conversion.');
+      assert.equal(deep.code, 1, deep.stderr);
+      assert.match(deep.stderr, /^The conversion could not be checked by rendering \(.+\); it was written without the check\.$/m);
+      assert.match(deep.stderr, /treated as errors by --strict/);
+      assert.match(await readFile(path.join(directory, 'deep.textile'), 'utf8'), /deep/);
+    });
+  });
+
+  /**
+   * 記法変換の途中の中断（Ctrl+C）を検証する。描画器は同期で動くため、描画のたびにイベントループへ処理を返さないと
+   * 変換が終わるまでSIGINTの処理が動かない。読み込み前のスクリプトで、最初に処理を返したとき（変換の途中）からタイマーで
+   * SIGINTを発生させ、それ以降に描画を続けず130で終わり、出力を書かないことを確かめる（時間に依存しない）。
+   * Windows ではシグナルを外部から送れないため、プロセス内で発火させる。
+   * 回帰リスク: 変換が終わるまで中断できない、中断後も描画を続ける、中断した変換の結果を書き込む。
+   */
+  test('syntax conversion stops rendering when interrupted', async () => {
+    await withDirectory(async (directory) => {
+      await writeFiles(directory, {
+        'slow.md': '# T\n\n' + '> a\n> > b\n\nText *x*.\n\n'.repeat(1500),
+        'count.cjs': ['const original = globalThis.setImmediate;', 'let calls = 0;', 'let atSignal = -1;',
+          'globalThis.setImmediate = function (...args) {', '  calls += 1;',
+          "  if (calls === 1) setTimeout(() => { atSignal = calls; process.emit('SIGINT'); }, 100);",
+          '  return original.apply(this, args);', '};',
+          "process.on('exit', () => process.stderr.write(`immediates ${atSignal} ${calls}\\n`));", ''].join('\n'),
+      });
+      const result = await run(['slow.md', '--format', 'textile', '--no-config'],
+        { cwd: directory, browser: false, node: ['--require', path.join(directory, 'count.cjs')] });
+      assert.equal(result.code, 130, result.stderr);
+      assert.match(result.stderr, /^Conversion was interrupted\.\r?\n/m);
+      const [, atSignal, total] = /immediates (-?\d+) (\d+)/.exec(result.stderr).map(Number);
+      assert.ok(atSignal >= 1, `SIGINT must fire while the conversion is running: ${result.stderr}`);
+      assert.ok(total - atSignal <= 1, `rendering must stop after SIGINT: ${result.stderr}`);
+      await assert.rejects(readFile(path.join(directory, 'slow.textile')), { code: 'ENOENT' });
+    });
+  });
+
+  /**
+   * 記法変換の描画器（dist/syntax-conversion.cjs）が配布物から欠けている場合を、CLI本体だけを複製したフォルダで確かめる。
+   * 回帰リスク: Nodeの長い読み込みエラー（スタックつき）だけが出て対処が分からない、出力ファイルを書く。
+   */
+  test('syntax conversion reports a missing conversion module as an incomplete installation', async () => {
+    await withDirectory(async (directory) => {
+      const bin = path.join(directory, 'pkg', 'dist', 'mve-convert.cjs');
+      await mkdir(path.dirname(bin), { recursive: true });
+      await writeFile(bin, await readFile(cli));
+      await writeFiles(directory, { 'a.md': '# T\n' });
+      const result = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [bin, 'a.md', '--format', 'textile', '--no-config'], { cwd: directory });
+        let stderr = '';
+        child.stderr.on('data', (chunk) => { stderr += chunk; });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, stderr }));
+      });
+      assert.equal(result.code, 1, result.stderr);
+      assert.ok(result.stderr.includes(`The syntax conversion module is missing (${path.join(path.dirname(bin), 'syntax-conversion.cjs')}). Reinstall mve-convert.`), result.stderr);
+      assert.doesNotMatch(result.stderr, /Require stack/);
+      await assert.rejects(readFile(path.join(directory, 'a.textile')), { code: 'ENOENT' });
     });
   });
 

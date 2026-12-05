@@ -1,10 +1,10 @@
 # Markdown Easy Convert
 
-`mve-convert` converts Markdown and Textile to HTML, PDF, or editable Word (DOCX), and rewrites Markdown and Textile syntax. Input files are never modified.
+`mve-convert` converts Markdown and Textile to HTML, PDF, editable Word (DOCX), or EPUB, and rewrites Markdown and Textile syntax. Input files are never modified.
 
 - Rich content: tables, footnotes, highlighted code, KaTeX math, and Mermaid diagrams.
-- HTML with an optional outline and linked documents; PDF with configurable page layout and Marp slides; editable DOCX using the PDF page settings.
-- Batch conversion, merged PDF/DOCX, watch mode, and settings from JSON or document front matter.
+- HTML with an optional outline and linked documents; PDF with configurable page layout, bookmarks, and Marp slides; editable DOCX using the PDF page settings; EPUB 3 e-books.
+- Batch conversion, merged PDF/DOCX/EPUB, watch mode, and settings from JSON or document front matter.
 
 ## Requirements
 
@@ -48,20 +48,20 @@ DOCX with editable headings, lists, and tables, from [examples/docx-sample.md](e
 
 | Option | Description | Default |
 | --- | --- | --- |
-| `--format html\|pdf\|docx\|md\|textile` | Output format. `md` and `textile` rewrite the source syntax (see [Source syntax conversion](#source-syntax-conversion)). Required unless `-o` ends in `.html`, `.htm`, `.pdf`, `.docx`, `.md`, `.markdown`, or `.textile`. | — |
-| `-o, --output PATH` | Output file path. Missing directories are created. `-` writes to standard output. | Input path with `.html`, `.pdf`, `.docx`, `.md`, or `.textile` |
+| `--format html\|pdf\|docx\|epub\|md\|textile` | Output format. `md` and `textile` rewrite the source syntax (see [Source syntax conversion](#source-syntax-conversion)). Required unless `-o` ends in `.html`, `.htm`, `.pdf`, `.docx`, `.epub`, `.md`, `.markdown`, or `.textile`. | — |
+| `-o, --output PATH` | Output file path. Missing directories are created. `-` writes to standard output. | Input path with `.html`, `.pdf`, `.docx`, `.epub`, `.md`, or `.textile` |
 | `--watch` | Reconvert inputs when they change. See [Watch mode](#watch-mode). | Off |
-| `--merge` | Combine inputs in one PDF or DOCX. See [Merge into one file](#merge-into-one-file). | Off |
+| `--merge` | Combine inputs in one PDF, DOCX, or EPUB. See [Merge into one file](#merge-into-one-file). | Off |
 | `--out-dir PATH` | Output directory. Inputs keep their locations relative to their common parent directory. Cannot be combined with `-o`. | — |
 | `--base-dir PATH` | Base directory for relative links when reading standard input. | Current directory |
 | `--title TEXT` | Document title. Applies to a single input, or to the merged output with `--merge`. | See [Document title and front matter](#document-title-and-front-matter) |
-| `--css PATH` | CSS file added after the built-in styles, for HTML, PDF, and DOCX. Can be repeated, and replaces `rendering.css`. The file is inlined, so relative `url()` references are not resolved from its location; use `data:` or absolute `https:` URLs. | — |
+| `--css PATH` | CSS file added after the built-in styles, for HTML, PDF, DOCX, and EPUB. Can be repeated, and replaces `rendering.css`. The file is inlined, so relative `url()` references are not resolved from its location; use `data:` or absolute `https:` URLs. | — |
 | `--strict` | Exit with code 1 when any warning is reported. Output files are still written. | Off |
 | `--json` | Write the result to standard output as JSON. See [Scripting](#scripting). | Off |
 | `--restrict-local-files` | Do not read images or linked documents outside the workspace root. | Off |
 | `--front-matter auto\|render` | `auto` removes YAML front matter from the output. `render` keeps it in the document. | `auto` |
 | `--browser-timeout SEC` | Browser startup timeout in seconds, up to 3600. | `5` |
-| `--render-timeout SEC` | PDF and DOCX generation timeout in seconds, up to 3600. | `60` |
+| `--render-timeout SEC` | PDF and DOCX generation timeout in seconds, up to 3600. For EPUB, the time limit for downloading remote images. | `60` |
 | `--config PATH` | JSON configuration file. See [Configuration file](#configuration-file). | Nearest `mve-convert.json` |
 | `--no-config` | Do not look for `mve-convert.json`. Cannot be combined with `--config`. | Off |
 | `--force` | Overwrite existing output files. | Off |
@@ -106,13 +106,13 @@ mve-convert document.md --format html --html-linked --out-dir dist
 
 ### Merge into one file
 
-`--merge` combines files in command-line order into one PDF or DOCX. Repeated inputs are used once. A `[toc]` covers all chapters. Links to existing headings in included files work across chapters.
+`--merge` combines files in command-line order into one PDF, DOCX, or EPUB. Repeated inputs are used once. A `[toc]` covers all chapters. Links to existing headings in included files work across chapters.
 
 ```sh
 mve-convert examples/merge/01-overview.md examples/merge/02-verification.md --merge -o guide.pdf
 ```
 
-Use `-o guide.docx` for Word output. `--merge` requires `-o` and does not accept standard input or `--out-dir`. Relative images resolve from each source file; the first file controls page settings. A failed input does not write or replace the output. Marp slides become regular documents.
+Use `-o guide.docx` for Word output or `-o guide.epub` for an e-book. `--merge` requires `-o` and does not accept standard input or `--out-dir`. Relative images resolve from each source file; the first file controls page settings and, in EPUB, the title and front matter metadata. A failed input does not write or replace the output. Marp slides become regular documents.
 
 The merged PDF, pages 1 and 2:
 
@@ -122,15 +122,15 @@ The merged PDF, pages 1 and 2:
 
 ## Source syntax conversion
 
-`--format md` rewrites a Textile document in Markdown, and `--format textile` rewrites a Markdown document in Textile. The result is source text, not rendered output, so no browser is started.
+`--format md` rewrites a Textile document in Markdown, and `--format textile` rewrites a Markdown document in Textile. The result is source text, not rendered output, so no browser is started. The document is rendered with `mve-convert`'s own renderer before and after conversion, and each block is rewritten so that the result renders the same. Large documents take longer to convert than documents with few blocks.
 
 ```sh
 mve-convert document.textile --format md
 ```
 
 - The input syntax follows `rendering.renderFormat`: `.textile` files are Textile, and other files and standard input are Markdown. Converting a document to the syntax it already uses is an error (exit code 2).
-- Line endings, the final newline, and a UTF-8 BOM are kept as in the input. Code blocks, inline code, and raw HTML are not rewritten.
-- Each element is written with the syntax of the same meaning, for example a Mermaid fence and `bc(mermaid).`. Where the target syntax has no equivalent, such as a nested quote, the closest form is written and a warning lists the line numbers (exit code 0, or 1 with `--strict`).
+- Line endings, the final newline, and a UTF-8 BOM are kept as in the input. Code blocks and inline code are not rewritten. Raw HTML is kept, unless keeping it would change the rendered result.
+- Each element is written with the syntax of the same meaning, for example a Mermaid fence and `bc(mermaid).`. Where the target syntax has no equivalent, such as a nested quote, the closest form is written and a warning lists the line numbers that may render differently (exit code 0, or 1 with `--strict`). If a document cannot be rendered for the check, it is still converted and a warning says so.
 - Rendering options such as `--css`, `--theme`, and the `pdf` settings do not apply.
 
 ## Watch mode
@@ -151,7 +151,9 @@ mve-convert document.md --format pdf --watch
 
 A YAML front matter block at the start of a Markdown document is not written to the output. A leading block between `---` lines is treated as front matter only when it parses as a YAML mapping (`key: value`); anything else stays in the document. In `.textile` files, only a block with `marp: true` is removed. To keep the block in the output as in earlier versions, set `rendering.frontMatter` to `render`.
 
-The HTML `<title>` and the PDF and DOCX document titles come from `--title`, then the front matter `title`, then the first level-1 heading, then the file name. `textReplacements` also apply to the title.
+The HTML `<title>` and the PDF, DOCX, and EPUB document titles come from `--title`, then the front matter `title`, then the first level-1 heading, then the file name. `textReplacements` also apply to the title.
+
+The front matter `author`, `description`, and `keywords` are written to the PDF document information and the EPUB metadata. `author` and `keywords` can be lists; a `keywords` string is split at commas. `textReplacements` do not apply to these values.
 
 ### Per-document settings
 
@@ -173,11 +175,15 @@ mve-convert:
 
 ## Local images
 
-`--html-embed-images`, PDF output, and DOCX output embed a local file only when its content is an image, whatever its name: PNG, JPEG, GIF, WebP, BMP, ICO, or AVIF, or, for files named `.svg`, a document whose first element is `svg`. Other files are not embedded, and a warning is written to stderr (exit code 0).
+`--html-embed-images`, PDF output, DOCX output, and EPUB output embed a local file only when its content is an image, whatever its name: PNG, JPEG, GIF, WebP, BMP, ICO, or AVIF, or, for files named `.svg`, a document whose first element is `svg`. Other files are not embedded, and a warning is written to stderr (exit code 0).
 
-In DOCX, SVG, WebP, AVIF, and ICO images are rendered as PNGs.
+In DOCX, SVG, WebP, AVIF, and ICO images are rendered as PNGs. In EPUB, BMP, ICO, and AVIF images are converted to PNGs.
 
 Directories are not restricted by default. Use `--restrict-local-files` when converting untrusted documents; it limits images and `--html-linked` documents to `--workspace-root` (the input directory by default), and on Windows it refuses network paths without connecting to them. Without `--html-embed-images`, HTML output only references images: it checks that a local image exists so that a missing one can be reported, and it does not read the image or check network paths.
+
+## EPUB output
+
+`--format epub` writes an EPUB 3 book with one content document. The table of contents lists level-1 to level-3 headings. Images are stored in the book; remote images are downloaded (up to 5 seconds and 20 MB each, and within `--render-timeout` in total), and an image that cannot be included is replaced by its alternative text with a warning. Links to other local files are removed with a warning. Only the math fonts are embedded. PDF page settings, headers, and footers do not apply, and Marp slides become regular documents. The book language comes from `--language`.
 
 ## Configuration file
 

@@ -1,6 +1,6 @@
 /**
- * @fileoverview MarkdownからHTML/PDF/DOCXを出力するCLIのエントリポイント。
- * 引数と設定ファイルを検証し、HTML (src/html.ts) / PDF (src/pdf.ts) / DOCX (src/docx/render.ts) の出力処理を呼び出して、
+ * @fileoverview MarkdownからHTML/PDF/DOCX/EPUBを出力するCLIのエントリポイント。
+ * 引数と設定ファイルを検証し、HTML (src/html.ts) / PDF (src/pdf.ts) / DOCX (src/docx/render.ts) / EPUB (src/epub.ts) の出力処理を呼び出して、
  * ブラウザー資源を解放する。
  */
 import path from 'node:path';
@@ -11,6 +11,8 @@ import type { BrowserContext, Page } from 'playwright-core';
 import { ensureHtmlExtension, prepareHtmlExport, stripUtf8Bom, writePreparedHtml } from './html';
 import { acquirePdfBrowser, closePdfBrowser, embedLocalImages, PdfBrowserUnavailableError, renderPdf, template } from './pdf';
 import { renderDocx } from './docx/render';
+import { renderEpub } from './epub';
+import type { PdfDocumentInfo } from './pdfInfo';
 import { closePeleRenderer, MermaidDiagramError, renderPeleMermaid } from './runtime/peleMermaid';
 import { MAX_IMAGE_COUNT, MAX_MERMAID_IMAGE_BYTES, resolveMermaidImageSources } from './runtime/mermaidImages';
 import { namespaceMermaidSvg } from './shared/mermaidSvg';
@@ -18,8 +20,13 @@ import { decodeLocalResourceSource } from './shared/resourceCheck';
 import { DEFAULT_HTML_EXPORT_OPTIONS, DEFAULT_PDF_OPTIONS, PDF_PAPER_FORMATS, isTextReplacementPatternValid, normalizeHtmlExportSettings, normalizePdfOptions, type HtmlExportOptions, type PdfOptions } from './shared/protocol';
 import { DEFAULT_FONT_FAMILY_STACK } from './shared/fontFamily';
 import { hasMarpFrontMatterCandidate, isMarpMarkdown } from './shared/marpFrontMatter';
-import { chooseDocumentTitle, expandHeaderFooterPlaceholders, extractDocumentMetadata, formatLocalDate, FRONT_MATTER_SETTINGS_KEY, normalizeTitle, resolveRenderFormat, type FrontMatterMode } from './documentMetadata';
+import { chooseDocumentTitle, expandHeaderFooterPlaceholders, extractDocumentMetadata, formatLocalDate, FRONT_MATTER_SETTINGS_KEY, normalizeTitle, resolveRenderFormat, type DocumentMetadata, type FrontMatterMode } from './documentMetadata';
 import { convertDocumentSyntax, type DocumentSyntax } from './shared/formatConversion';
+// 記法変換の検証に使う描画器（marked・textile-js・KaTeXを含む）は、別の配布ファイル（dist/syntax-conversion.cjs）へ分け、
+// `--format md|textile`のときだけconvertSyntaxFileで読み込む。CLI本体へ取り込むと、HTML・PDF・DOCXを含むすべての起動で
+// 本体の読み込みと構文解析が重くなる。ここでは型だけを参照する。
+import type { MarkdownRenderFormat } from './renderer/markdown/markdownRendererCore';
+import type * as SyntaxConversionRuntime from './renderer/markdown/syntaxConversionRuntime';
 import { commonDirectory, expandInputPatterns, outputPathInDirectory } from './inputPatterns';
 import { isPathInsideRoot, type LocalImagePolicy } from './localFiles';
 import { renderMarpMarkdown } from './renderer/marp/marpRenderer';
@@ -43,10 +50,10 @@ export { template as headerFooterTemplate };
 export { mergeRenderedDocuments, resolveMergedLinks };
 
 /**
- * ファイル入力型CLIが受け付ける出力形式。拡張子もこの値（`.html`・`.pdf`・`.docx`・`.md`・`.textile`）になる。
- * `md`と`textile`は描画せず、原文の記法だけを書き換える（ブラウザーを起動しない）。
+ * ファイル入力型CLIが受け付ける出力形式。拡張子もこの値（`.html`・`.pdf`・`.docx`・`.epub`・`.md`・`.textile`）になる。
+ * `md`と`textile`は原文の記法を書き換える。ブラウザーは起動せず、変換前後を比べる描画は同じプロセス内で行う。
  */
-export type OutputFormat = 'html' | 'pdf' | 'docx' | 'md' | 'textile';
+export type OutputFormat = 'html' | 'pdf' | 'docx' | 'epub' | 'md' | 'textile';
 
 /**
  * 原文の記法を書き換える出力形式かを判定する。
@@ -125,8 +132,8 @@ export interface Arguments {
     /** `--watch`の指定。trueなら初回の変換後も入力の変更を監視し、変わった入力だけを変換し直す。 */
     watch?: boolean;
     /**
-     * `--merge`の指定。trueなら全入力を入力の順に1つのPDF/DOCX（`output`、または標準出力）へまとめる。
-     * 形式はPDFとDOCXだけで、出力先は`-o`で必ず指定する（`parseArguments`で検証済み）。
+     * `--merge`の指定。trueなら全入力を入力の順に1つのPDF/DOCX/EPUB（`output`、または標準出力）へまとめる。
+     * 形式はPDF・DOCX・EPUBだけで、出力先は`-o`で必ず指定する（`parseArguments`で検証済み）。
      */
     merge?: boolean;
     signal?: AbortSignal;
@@ -135,16 +142,16 @@ export interface Arguments {
 /** CLIバンドル用に複製したレンダラーと印刷素材を格納するディレクトリ。 */
 const assetDir = __dirname;
 /** 受け付けるコマンドラインオプションと対応させるヘルプ文。 */
-const usage = `Usage: mve-convert INPUT.md --format html|pdf|docx|md|textile [-o OUTPUT]
-       mve-convert INPUT.md "docs/**/*.md" --format html|pdf|docx|md|textile --out-dir DIR
-       mve-convert - --format html|pdf|docx|md|textile [-o OUTPUT] < INPUT.md
-       mve-convert INPUT.md "docs/**/*.md" --merge --format pdf|docx -o OUTPUT
+const usage = `Usage: mve-convert INPUT.md --format html|pdf|docx|epub|md|textile [-o OUTPUT]
+       mve-convert INPUT.md "docs/**/*.md" --format html|pdf|docx|epub|md|textile --out-dir DIR
+       mve-convert - --format html|pdf|docx|epub|md|textile [-o OUTPUT] < INPUT.md
+       mve-convert INPUT.md "docs/**/*.md" --merge --format pdf|docx|epub -o OUTPUT
   INPUT                   File, wildcard pattern (*, ?, **), or - for stdin
-  --format FORMAT         html, pdf, docx, or md / textile to rewrite the syntax;
-                          optional when -o ends in .html, .htm, .pdf, .docx, .md, .markdown, or .textile
+  --format FORMAT         html, pdf, docx, epub, or md / textile to rewrite the syntax;
+                          optional when -o ends in .html, .htm, .pdf, .docx, .epub, .md, .markdown, or .textile
   -o, --output PATH       Output file (default: INPUT with the format's extension); - for stdout
   --watch                 Convert again whenever an input file changes (Ctrl+C to stop)
-  --merge                 Combine all inputs, in order, into one PDF or DOCX (-o)
+  --merge                 Combine all inputs, in order, into one PDF, DOCX, or EPUB (-o)
   --out-dir PATH          Output directory for one or more inputs
   --base-dir PATH         Base directory for relative links when reading stdin
   --title TEXT            Document title (single input or --merge)
@@ -276,7 +283,7 @@ export function parseArguments(argv: readonly string[]): Arguments | undefined {
                 renderTimeoutMs = parseTimeoutSeconds('render timeout', value);
                 break;
             case '--format':
-                if (value !== 'html' && value !== 'pdf' && value !== 'docx' && value !== 'md' && value !== 'textile') {
+                if (value !== 'html' && value !== 'pdf' && value !== 'docx' && value !== 'epub' && value !== 'md' && value !== 'textile') {
                     throw new Error('Invalid format: ' + value);
                 }
                 format = value;
@@ -314,10 +321,11 @@ export function parseArguments(argv: readonly string[]): Arguments | undefined {
         if (extension === '.html' || extension === '.htm') format = 'html';
         else if (extension === '.pdf') format = 'pdf';
         else if (extension === '.docx') format = 'docx';
+        else if (extension === '.epub') format = 'epub';
         else if (extension === '.md' || extension === '.markdown') format = 'md';
         else if (extension === '.textile') format = 'textile';
     }
-    if (!format) throw new Error('--format html|pdf|docx|md|textile is required.');
+    if (!format) throw new Error('--format html|pdf|docx|epub|md|textile is required.');
     if (format !== 'html' && (linked || outline || argv.includes('--html-embed-images') || argv.includes('--html-no-embed-images'))) {
         throw new Error('--html-embed-images, --html-no-embed-images, --html-linked, and --html-outline are HTML-only options.');
     }
@@ -331,8 +339,8 @@ export function parseArguments(argv: readonly string[]): Arguments | undefined {
     // 監視は実ファイルの変更を待つため、標準入出力では成り立たない。--jsonは結果を1度だけ出す形式のため組み合わせない。
     if (watch && (stdin || stdout)) throw new Error('Invalid --watch: it cannot be combined with standard input or output.');
     if (watch && json) throw new Error('Invalid --watch: it cannot be combined with --json.');
-    // 結合はページを持つ形式だけが対象。出力は1ファイルのため、入力から既定の出力先を決めず-oで明示させる。
-    if (merge && format !== 'pdf' && format !== 'docx') throw new Error('Invalid --merge: it supports --format pdf and docx only.');
+    // 結合は1冊の文書になる形式だけが対象。出力は1ファイルのため、入力から既定の出力先を決めず-oで明示させる。
+    if (merge && format !== 'pdf' && format !== 'docx' && format !== 'epub') throw new Error('Invalid --merge: it supports --format pdf, docx, and epub only.');
     if (merge && stdin) throw new Error('Invalid --merge: it cannot be combined with standard input.');
     if (merge && !output) throw new Error('Invalid --merge: name the merged file with -o (or -o - for standard output).');
     const virtualInput = path.join(baseDir ?? process.cwd(), 'stdin.md');
@@ -837,6 +845,15 @@ async function readFirstHeading(page: Page, html: string): Promise<string | unde
 }
 
 /**
+ * front matterの作成者・説明・キーワードを、PDFの文書情報の値にする。複数の値はカンマ区切りにする。
+ * @param metadata - front matterの解析結果。
+ * @returns PDFの文書情報。値がない項目はundefined。
+ */
+function pdfInfoOf(metadata: Pick<DocumentMetadata, 'authors' | 'description' | 'keywords'>): PdfDocumentInfo {
+    return { author: metadata.authors?.join(', '), subject: metadata.description, keywords: metadata.keywords?.join(', ') };
+}
+
+/**
  * 出力時だけ置換Workerを読み込み、本文・属性、PDF見出し、文書タイトルを同じ順で書き換える。
  * @param page - Markdownの描画にも使用したブラウザーページ。
  * @param html - 描画済み本文。
@@ -849,6 +866,8 @@ async function replaceOutput(
     page: Page, html: string, options: PdfOptions, format: OutputFormat, title: string
 ): Promise<{ html: string; options: PdfOptions; title: string }> {
     if (!options.textReplacements.some((rule) => rule.pattern.length > 0)) return { html, options, title };
+    /** ヘッダーとフッターがある形式か（EPUBとHTMLにはページがない）。 */
+    const paged = format === 'pdf' || format === 'docx';
     await page.addScriptTag({ path: path.join(assetDir, 'output-replacements.js') });
     const result = await page.evaluate(async ({ markup, rules, header, footer, title }) => {
         const replacement = (globalThis as unknown as {
@@ -862,10 +881,10 @@ async function replaceOutput(
         return replacement.replaceOutputHtml(markup, rules, header, footer, title);
     }, {
         markup: html, rules: options.textReplacements, title,
-        header: format !== 'html' ? options.header : '', footer: format !== 'html' ? options.footer : ''
+        header: paged ? options.header : '', footer: paged ? options.footer : ''
     });
     return {
-        html: result.html, title: result.title, options: format !== 'html'
+        html: result.html, title: result.title, options: paged
             ? { ...options, header: result.header, footer: result.footer } : options
     };
 }
@@ -981,8 +1000,8 @@ async function writeStdout(data: string | Buffer): Promise<void> {
 }
 
 /**
- * 1件の原文を描画し、HTML/PDF/DOCXの保存と共有資源の解放を完了する。
- * DOCXはPDFと同じ本文・印刷CSS・ページ設定から作り、Marpのスライドは通常の文書として出力する（HTMLと同じ）。
+ * 1件の原文を描画し、HTML/PDF/DOCX/EPUBの保存と共有資源の解放を完了する。
+ * DOCXとEPUBはPDFと同じ本文と印刷CSSから作り、Marpのスライドは通常の文書として出力する（HTMLと同じ）。
  * @param args - 検証済みの変換要求。
  * @returns 書き込み済みの出力パス。標準出力へ書いた場合は空。
  */
@@ -1075,9 +1094,36 @@ async function convertExclusive(args: Arguments): Promise<readonly string[]> {
             args.signal?.throwIfAborted();
             return [output];
         }
+        if (args.format === 'epub') {
+            const epub = await renderEpub({
+                page, html, css,
+                editorTheme: args.theme,
+                customCss: args.customCss,
+                title: replaced.title,
+                language: args.language,
+                authors: metadata.authors,
+                description: metadata.description,
+                keywords: metadata.keywords,
+                documentPath: args.input,
+                imagePolicy,
+                onWarning: args.onWarning ?? console.warn,
+                signal: args.signal,
+                renderTimeoutMs: args.renderTimeoutMs
+            });
+            args.signal?.throwIfAborted();
+            if (args.stdout) {
+                await writeStdout(epub);
+                return [];
+            }
+            await fs.mkdir(path.dirname(output), { recursive: true });
+            await fs.writeFile(output, epub, { flag: args.force ? 'w' : 'wx', signal: args.signal });
+            args.signal?.throwIfAborted();
+            return [output];
+        }
         if (args.format === 'pdf') {
             const pdf = await renderPdf({
                 html, css,
+                info: pdfInfoOf(metadata),
                 title: replaced.title,
                 documentPath: args.input,
                 browserPath: args.browserPath,
@@ -1166,6 +1212,13 @@ interface SyntaxConversion {
     from: DocumentSyntax;
     /** 出力の記法。 */
     to: DocumentSyntax;
+    /** 変換前の文書を比較のために描画する形式。入力の描画形式の判定（`rendering.renderFormat`を含む）と同じ。 */
+    fromFormat: MarkdownRenderFormat;
+    /**
+     * 変換後の文書を比較のために描画する形式。Textileは`textile`、Markdownは`mixed`
+     * （出力した`.md`を`renderFormat: auto`で描画するときの形式）。
+     */
+    toFormat: MarkdownRenderFormat;
 }
 
 /**
@@ -1173,40 +1226,135 @@ interface SyntaxConversion {
  * 入力の記法は描画と同じ判定を使う（`.textile`はTextile、それ以外と標準入力はMarkdown。`rendering.renderFormat`が優先）。
  * `mixed`はMarkdownとして扱う（Textileの記法も許すMarkdown文書のため）。
  * @param args - 入力パス、描画形式の指定、出力形式を持つ変換要求。
- * @returns 書き換えの向き。
+ * @returns 書き換えの向きと、変換前後を比べる描画形式。
  * @throws 入力がすでに出力の記法である場合。先頭の`Invalid`により単一入力では終了コード2になる。
  */
 function syntaxConversionFor(args: Pick<Arguments, 'input' | 'renderFormat' | 'format'>): SyntaxConversion {
-    const from: DocumentSyntax = resolveRenderFormat(args.input, args.renderFormat) === 'textile' ? 'textile' : 'markdown';
+    const fromFormat = resolveRenderFormat(args.input, args.renderFormat);
+    const from: DocumentSyntax = fromFormat === 'textile' ? 'textile' : 'markdown';
     const to: DocumentSyntax = args.format === 'textile' ? 'textile' : 'markdown';
     if (from === to) {
         const name = to === 'markdown' ? 'Markdown' : 'Textile';
         throw new Error(`Invalid input: ${args.input} is already ${name}; use --format ${to === 'markdown' ? 'textile' : 'md'} to convert it.`);
     }
-    return { from, to };
+    return { from, to, fromFormat, toFormat: to === 'textile' ? 'textile' : 'mixed' };
+}
+
+/**
+ * 本文の複数の位置（UTF-16）を、1始まりの行番号へまとめて変換する。CRLF・CR・LFのいずれも1つの改行として数える
+ * （previewEquivalenceのlineNumberAtOffsetと同じ数え方）。
+ * 位置ごとに先頭から数え直すと、報告行の多い大きな文書で時間が行数×報告数に比例して増えるため、位置を昇順に並べて
+ * 本文を1回だけ走査する。
+ * @param text - 本文。
+ * @param offsets - 位置。順不同。範囲外は本文の端に丸める。
+ * @returns 位置ごとの行番号（昇順、重複を含み得る）。
+ */
+function lineNumbersAtOffsets(text: string, offsets: readonly number[]): number[] {
+    const sorted = offsets.map((offset) => Math.max(0, Math.min(offset, text.length))).sort((a, b) => a - b);
+    const lines: number[] = [];
+    const newline = /\r\n|\r|\n/g;
+    let line = 1;
+    let match = newline.exec(text);
+    for (const offset of sorted) {
+        // 開始が位置より前の改行を数える。lineNumberAtOffsetは先頭から位置までの
+        // 部分文字列の改行を数えるため、位置をまたぐCRLFはCRだけが含まれて1つと数えられる。同じ結果にするため、
+        // 改行の開始が位置より前なら数える。
+        while (match && match.index < offset) {
+            line += 1;
+            match = newline.exec(text);
+        }
+        lines.push(line);
+    }
+    return lines;
 }
 
 /**
  * 原文の記法をMarkdown⇔Textileで書き換えて保存する。ブラウザーは起動しない。
+ * 拡張機能の変換タブと同じ検証付き変換（conversionWithFallback）を使う。ブロックごとに同じ意味の記法へ書き換え、
+ * 変換前後をこのプロセス内の描画器（markdownRendererCore）で描画して比べ、違いが出たブロックは次の候補へ切り替える。
  * 変換器は改行コードと末尾改行の有無を保つ。BOMは入力にあった場合だけ出力にも付け、エディターでの文字コード判定を変えない。
- * 変換先に同じ意味の記法がない行は、変換を止めずに最も近い書き方で書き、行番号を警告する（`--strict`では終了コード1）。
+ * 変換前後の描画が一致しない場合も変換を止めずに書き込む。警告には、変換器が「同じ意味の記法がない」と報告した変換を
+ * 使った行と、描画の比較で最初に違いが出た行を合わせて示す（`--strict`では終了コード1）。
+ * 描画器が例外を出した場合も変換は止めず、記法の変換だけで書き込み、確かめられなかったことと変換器の報告行を警告する。
  * @param args - 検証済みの変換要求。出力先の衝突と上書きの可否は呼び出し側で確認済み。
- * @param syntax - 書き換えの向き。
+ * @param syntax - 書き換えの向きと比較する描画形式。
  * @param output - 出力先。標準出力へ書く場合は使わない。
  * @returns 書き込んだ出力パス。標準出力へ書いた場合は空。
+ * @throws 中止された場合（`args.signal`）。入力の読み込み・出力の書き込みに失敗した場合はその例外。
  */
 async function convertSyntaxFile(args: Arguments, syntax: SyntaxConversion, output: string): Promise<readonly string[]> {
     const raw = args.markdown ?? await fs.readFile(args.input, 'utf8');
     const bom = raw.charCodeAt(0) === 0xfeff ? String.fromCharCode(0xfeff) : '';
-    const result = convertDocumentSyntax(stripUtf8Bom(raw), syntax.from, syntax.to);
-    if (result.unsupportedLines.length) {
-        const lines = result.unsupportedLines;
-        // 行が多い文書でも警告が1行に収まるよう、先頭の20行だけを示す。
-        const shown = lines.slice(0, 20).join(', ') + (lines.length > 20 ? `, and ${lines.length - 20} more` : '');
-        (args.onWarning ?? console.warn)(`Line(s) ${shown} use syntax that has no exact equivalent and may render differently after conversion.`);
+    const source = stripUtf8Bom(raw);
+    const warn = args.onWarning ?? console.warn;
+    // 描画器はこの経路でだけ読み込む（ファイル先頭の説明を参照）。2回目以降はrequireのキャッシュを使う。
+    // パスを実行時に組み立てるため、esbuildはCLI本体へ取り込まず、実行時のrequireのまま残す。
+    const runtimePath = path.join(assetDir, 'syntax-conversion.cjs');
+    let runtime: typeof SyntaxConversionRuntime;
+    try {
+        runtime = require(runtimePath) as typeof SyntaxConversionRuntime;
+    } catch (error) {
+        // 配布物の欠落（パッケージの不完全なインストールなど）は、Nodeの長い読み込みエラーではなく、対処の分かる文で伝える。
+        // 判定はこのファイル自体が見つからない場合に限る（メッセージに読み込み先のパスが含まれる）。それ以外の失敗はそのまま投げる。
+        const failure = error as NodeJS.ErrnoException;
+        if (failure.code === 'MODULE_NOT_FOUND' && failure.message.includes(runtimePath)) {
+            throw new Error(`The syntax conversion module is missing (${runtimePath}). Reinstall mve-convert.`);
+        }
+        throw error;
     }
-    args.signal?.throwIfAborted();
-    const text = bom + result.text;
+    const { convertPreservingPreview, renderMarkdownUnsafeBlocks, lineNumberAtOffset } = runtime;
+    /** 警告する行番号（変換器の報告行と、描画の比較で最初に違いが出た行）。 */
+    const lines = new Set<number>();
+    let converted: string;
+    let differs = false;
+    try {
+        const result = await convertPreservingPreview(
+            source, syntax.from, syntax.fromFormat, syntax.to, syntax.toFormat,
+            /**
+             * 拡張機能の変換タブと同じ指定で描画する。リモート画像を無効にすると画像が代替表示に置き換わり、比較からURLが
+             * 失われるため、常に有効にする（描画だけで、画像は読み込まない）。脚注を含むTextileも単位ごとに描画する。
+             * 描画器は同期で動くため、描画のたびにイベントループへ処理を返し、Ctrl+C（中止）と`--watch`のイベントを受け付ける。
+             * @param text - 描画する文書。
+             * @param format - 描画形式。
+             * @returns サニタイズ前の描画ブロック。
+             */
+            async (text: string, format: MarkdownRenderFormat) => {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+                return renderMarkdownUnsafeBlocks(text, {
+                    remoteImagesEnabled: true, language: args.language, renderFormat: format, splitTextileBlocks: true
+                });
+            },
+            /**
+             * 中止（Ctrl+Cなど）された場合に、描画の繰り返しを打ち切る。
+             * @returns 中止された場合はtrue。
+             */
+            () => args.signal?.aborted ?? false
+        );
+        args.signal?.throwIfAborted();
+        converted = result.text;
+        for (const line of lineNumbersAtOffsets(source, result.reportedOffsets)) lines.add(line);
+        if (!result.equal) {
+            differs = true;
+            if (result.firstDifferenceOffset !== undefined) lines.add(lineNumberAtOffset(source, result.firstDifferenceOffset));
+        }
+    } catch (error) {
+        args.signal?.throwIfAborted();
+        // 描画器が変換前の文書を描画できない場合（深い入れ子でのスタック超過など）も、拡張機能と同じく変換は止めず、
+        // 記法の変換だけで書き込んで、描画で確かめられなかったことを警告する（`--strict`では終了コード1）。
+        const plain = convertDocumentSyntax(source, syntax.from, syntax.to);
+        converted = plain.text;
+        for (const line of plain.unsupportedLines) lines.add(line);
+        warn(`The conversion could not be checked by rendering (${formatCliError(error)}); it was written without the check.`);
+    }
+    if (lines.size) {
+        const sorted = [...lines].sort((a, b) => a - b);
+        // 行が多い文書でも警告が1行に収まるよう、先頭の20行だけを示す。
+        const shown = sorted.slice(0, 20).join(', ') + (sorted.length > 20 ? `, and ${sorted.length - 20} more` : '');
+        warn(`Line(s) ${shown} use syntax that has no exact equivalent and may render differently after conversion.`);
+    } else if (differs) {
+        warn('The converted document may render differently after conversion.');
+    }
+    const text = bom + converted;
     if (args.stdout) {
         await writeStdout(text);
         return [];
@@ -1300,6 +1448,8 @@ async function convertMergedExclusive(
         const documents: MergedDocumentInput[] = [];
         let pdfOptions: PdfOptions | undefined;
         let frontMatterTitle: string | undefined;
+        /** 先頭の文書のfront matter。結合した出力の作成者・説明・キーワードに使う（タイトルと同じ規則）。 */
+        let firstMetadata: DocumentMetadata | undefined;
         for (const [index, input] of inputs.entries()) {
             /** この文書の警告として通知する。 */
             const onWarning = (message: string): void => warn(input, message);
@@ -1313,6 +1463,7 @@ async function convertMergedExclusive(
                 if (index === 0) {
                     pdfOptions = documentOptions;
                     frontMatterTitle = metadata.frontMatterTitle;
+                    firstMetadata = metadata;
                 } else if (documentOptions !== args.pdfOptions) {
                     onWarning('Front matter mve-convert.pdf settings were ignored; merged output uses the first document\'s page settings.');
                 }
@@ -1373,8 +1524,14 @@ async function convertMergedExclusive(
             const result = await renderDocx({ ...common, extractScriptPath: path.join(assetDir, 'docx-extract.js') });
             for (const warning of result.warnings) onWarning(warning);
             bytes = result.docx;
+        } else if (args.format === 'epub') {
+            bytes = await renderEpub({
+                page, html: replaced.html, css, customCss: args.customCss, editorTheme: args.theme, title: replaced.title, language: args.language,
+                authors: firstMetadata?.authors, description: firstMetadata?.description, keywords: firstMetadata?.keywords,
+                documentPath: inputs[0], imagePolicy, onWarning, signal: args.signal, renderTimeoutMs: args.renderTimeoutMs
+            });
         } else {
-            bytes = await renderPdf(common);
+            bytes = await renderPdf({ ...common, info: pdfInfoOf(firstMetadata ?? {}) });
         }
         args.signal?.throwIfAborted();
         if (args.stdout || !output) {

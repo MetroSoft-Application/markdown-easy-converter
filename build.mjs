@@ -103,6 +103,21 @@ buildResults.push(await esbuild.build({
   metafile: true,
   logLevel: 'info'
 }));
+/**
+ * `--format md|textile`の検証付き変換（描画器を含む）。CLI本体の起動を軽く保つため本体に取り込まず、記法変換のときだけ
+ * src/main.ts の convertSyntaxFile が `require` で読み込む。Node.js で実行するため CommonJS で束ねる。
+ */
+buildResults.push(await esbuild.build({
+  entryPoints: [path.join(srcdir, 'renderer', 'markdown', 'syntaxConversionRuntime.ts')],
+  outfile: path.join(outdir, 'syntax-conversion.cjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+  minify: true,
+  metafile: true,
+  logLevel: 'info'
+}));
 await chmod(path.join(outdir, 'mve-convert.cjs'), 0o755);
 await writeThirdPartyLicenses(buildResults.flatMap((result) => Object.keys(result.metafile.inputs)));
 console.log('CLI built: dist/mve-convert.cjs');

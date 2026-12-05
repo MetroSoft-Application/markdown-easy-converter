@@ -1,5 +1,8 @@
 /**
  * @fileoverview Markdownを段階的に解析・変換し、HTML・見出し・画像情報を安定した中間結果へまとめる。
+ * 実行境界: ブラウザー（dist/markdown-fallback.jsとして、HTML・PDF・DOCXの描画ページで実行）と、Node.js（CLI本体の
+ * `--format md|textile`が、変換前後を比べるためにrenderer/markdown/conversionWithFallbackから同じプロセスで直接呼ぶ）。
+ * DOM・ファイル・ネットワークには触れず、サニタイズ前のHTMLの文字列を返すだけにする（Node.js側では比較だけに使い、書き出さない）。
  */
 import katex from 'katex';
 import { Marked, Renderer, type Token, type Tokens, type TokenizerAndRendererExtension } from 'marked';
@@ -39,6 +42,13 @@ export interface RenderOptions {
      * メッセージとKaTeXエラー表示に使う言語。省略時は日本語。
      */
     language?: SupportedLanguage;
+
+    /**
+     * trueなら、脚注（`fn1.`）を含むTextile文書も空行で区切った描画単位ごとに描画する。`--format md|textile`の記法変換
+     * （conversionWithFallback）が、原文の位置と描画を単位ごとに対応付けるときに指定する。
+     * 省略時（HTML・PDF・DOCXの描画）は従来どおり、脚注を含むTextile文書を文書全体の1単位で描画する。
+     */
+    splitTextileBlocks?: boolean;
 }
 
 /**
@@ -688,7 +698,7 @@ function renderTextileDocumentBlocks(
         return imageIndex++;
     }
 
-    for (const range of getTextileSourceRanges(source)) {
+    for (const range of getTextileSourceRanges(source, options.splitTextileBlocks ?? false)) {
         const headingsInRange = headings.filter((heading) => heading.offset >= range.from && heading.offset < range.to);
         appendTextileSourceBlock(
             blocks,
@@ -707,12 +717,15 @@ function renderTextileDocumentBlocks(
 /**
  * Textile文書を通常ブロックと複数行ブロックに分け、文書スコープの記法は一括変換へ渡す。
  * bc..、pre..、notextile..は次の明示ブロックまで空行を含めて保持する。
+ * 記法変換では脚注を含む文書も単位ごとに分ける。textile-jsは脚注参照`[1]`を定義のないブロックでも脚注の上付きとして
+ * 描画するため、分けても脚注は同じに表示される。
  * @param source - 分割せず保持しているTextile原文。
- * @returns ソース位置を保った描画単位。脚注を含む場合は文書全体を一単位で返す。
+ * @param splitFootnoteDocuments - trueなら脚注を含む文書も単位ごとに分ける（{@link RenderOptions.splitTextileBlocks}）。
+ * @returns ソース位置を保った描画単位。`splitFootnoteDocuments`がfalseで脚注を含む場合は文書全体を一単位で返す。
  */
-function getTextileSourceRanges(source: string): Array<{ from: number; to: number }> {
+function getTextileSourceRanges(source: string, splitFootnoteDocuments: boolean): Array<{ from: number; to: number }> {
     if (!source.trim()) return [];
-    if (/(?:^|\r?\n)\s*fn\d+\./i.test(source)) return [{ from: 0, to: source.length }];
+    if (!splitFootnoteDocuments && /(?:^|\r?\n)\s*fn\d+\./i.test(source)) return [{ from: 0, to: source.length }];
 
     let sourceOffset = 0;
     const lines = source.split(/(?<=\n)|(?<=\r)(?!\n)/).map(
@@ -1072,10 +1085,12 @@ function hasMixedTextileHeadingCandidate(source: string): boolean {
 
 /**
  * Textileブロックと記号を含む行だけ詳しく調べ、Markdownコード内の候補を除外する。
+ * 混在形式（`mixed`）の描画は、この判定がfalseの文書をMarkdownだけとして描画する。記法変換
+ * （conversionWithFallback）も同じ判定で、Markdown文書の中のTextileに見える書き方をTextileとして扱うかを決める。
  * @param source - 構文候補を調べるMarkdown本文。
  * @returns 表示可能な範囲にTextile構文候補が見つかった場合はtrue。
  */
-function hasMixedTextileSyntaxCandidate(source: string): boolean {
+export function hasMixedTextileSyntaxCandidate(source: string): boolean {
     if (!MIXED_TEXTILE_SYNTAX_HINT.test(source)) return source.includes('|') && hasNonMarkdownTextileTable(source);
     let fenceCharacter: string | undefined;
     let fenceLength = 0;
@@ -1165,6 +1180,24 @@ function hasMixedTextileSyntaxCandidate(source: string): boolean {
 }
 
 /**
+ * 指定位置を含む行の先頭（直前のLFまたはCRの次）を返す。
+ * 行の長さだけ遡る。LFとCRをlastIndexOfで別々に探すと、文書にない方の改行（LFだけの文書のCRなど）を探して
+ * 毎回文書の先頭まで遡り、表の多い文書で文書長の二乗の時間がかかるため。
+ * @param source - 本文。
+ * @param offset - 行内の位置（UTF-16）。
+ * @returns 行頭の位置。前に改行がなければ0。
+ */
+function lineStartBefore(source: string, offset: number): number {
+    let index = offset - 1;
+    while (index >= 0) {
+        const code = source.charCodeAt(index);
+        if (code === 10 || code === 13) break;
+        index -= 1;
+    }
+    return index + 1;
+}
+
+/**
  * Textile表候補だけを検索し、GFM区切り行で確認できるMarkdown表は飛ばす。
  * @param source - 表候補を含む可能性のあるMarkdown本文。
  * @returns Markdown表以外のTextile表行が見つかった場合はtrue。
@@ -1172,21 +1205,14 @@ function hasMixedTextileSyntaxCandidate(source: string): boolean {
 function hasNonMarkdownTextileTable(source: string): boolean {
     let pipeOffset = source.indexOf('|');
     while (pipeOffset >= 0) {
-        const lineStart = Math.max(
-            source.lastIndexOf('\n', pipeOffset - 1),
-            source.lastIndexOf('\r', pipeOffset - 1)
-        ) + 1;
-        const line = readSourceLine(source, lineStart);
+        const line = readSourceLine(source, lineStartBefore(source, pipeOffset));
         if (!line) return false;
         if (isTextileTableRow(line.text)) {
             const separator = readSourceLine(source, line.nextOffset);
             if (separator && isMarkdownPipeTable(source, line.nextOffset)) {
                 pipeOffset = source.indexOf('|', separator.nextOffset);
                 while (pipeOffset >= 0) {
-                    const rowStart = Math.max(
-                        source.lastIndexOf('\n', pipeOffset - 1),
-                        source.lastIndexOf('\r', pipeOffset - 1)
-                    ) + 1;
+                    const rowStart = lineStartBefore(source, pipeOffset);
                     const row = readSourceLine(source, rowStart);
                     if (!row || !isTextileTableRow(row.text)) break;
                     pipeOffset = source.indexOf('|', row.nextOffset);

@@ -28,6 +28,12 @@ export interface DocumentMetadata {
     body: string;
     /** front matterの`title`を空白正規化した値。未指定または空の場合はundefined。 */
     frontMatterTitle?: string;
+    /** front matterの`author`（文字列、または文字列の配列）。空の値は除く。なければundefined。 */
+    authors?: string[];
+    /** front matterの`description`。なければundefined。 */
+    description?: string;
+    /** front matterの`keywords`（配列、またはカンマ区切りの文字列）。空の値は除く。なければundefined。 */
+    keywords?: string[];
     /**
      * front matterの`mve-convert`キーの値（文書ごとの出力設定）。未検証のYAML値をそのまま渡し、検証は呼び出し側が行う。
      * front matterと確定できない場合、キーがない場合はundefined。`render`指定でも読み取る（本文の扱いとは独立のため）。
@@ -55,7 +61,7 @@ export function resolveRenderFormat(sourcePath: string, override?: DocumentRende
  * @param markdown - BOMを除去済みの文書本文。
  * @param renderFormat - 文書の描画形式。
  * @param mode - front matterの扱い。省略時は`auto`。
- * @returns 本文、タイトル、文書ごとの出力設定。YAMLの構文エラーやオブジェクト以外の値では入力を本文としてそのまま返す。
+ * @returns 本文、タイトル、作成者・説明・キーワード（PDFとEPUBのメタデータ用）、文書ごとの出力設定。YAMLの構文エラーやオブジェクト以外の値では入力を本文としてそのまま返す。
  */
 export function extractDocumentMetadata(
     markdown: string, renderFormat: DocumentRenderFormat, mode: FrontMatterMode = 'auto'
@@ -76,6 +82,9 @@ export function extractDocumentMetadata(
     return {
         body: marp || mode === 'auto' ? range.source.slice(range.bodyStart) : markdown,
         frontMatterTitle: normalizeTitle(fields.title),
+        authors: normalizeList(fields.author, false),
+        description: normalizeTitle(fields.description),
+        keywords: normalizeList(fields.keywords, true),
         exportSettings: Object.hasOwn(fields, FRONT_MATTER_SETTINGS_KEY) ? fields[FRONT_MATTER_SETTINGS_KEY] : undefined
     };
 }
@@ -104,6 +113,20 @@ export function chooseDocumentTitle(
 export function normalizeTitle(value: unknown): string | undefined {
     if (typeof value !== 'string' && typeof value !== 'number') return undefined;
     return String(value).replace(/\s+/g, ' ').trim() || undefined;
+}
+
+/**
+ * front matterの値を文字列の配列にする（作成者・キーワード用）。
+ * @param value - 文字列・数値、またはその配列。それ以外の型は採用しない。
+ * @param splitComma - 文字列をカンマで分けるか。キーワードは分け、作成者（「姓, 名」と書く場合がある）は分けない。
+ * @returns 空白を正規化した空でない値の配列。1つもなければundefined。
+ */
+function normalizeList(value: unknown, splitComma: boolean): string[] | undefined {
+    const items = (Array.isArray(value) ? value : [value])
+        .flatMap((item) => splitComma && typeof item === 'string' ? item.split(',') : [item])
+        .map(normalizeTitle)
+        .filter((item): item is string => item !== undefined);
+    return items.length > 0 ? items : undefined;
 }
 
 /**

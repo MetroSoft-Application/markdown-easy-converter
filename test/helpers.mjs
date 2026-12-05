@@ -212,8 +212,9 @@ function decodePdfString(literal, hex) {
  * PDFを、文書タイトル・しおり（見出しと飛び先のページ）・ページ数・各ページの用紙へ分解する。
  * しおりは`/Outlines`から`/First`・`/Next`をたどって文書の順に並べ、ページは Catalog の`/Pages`から入れ子をたどって番号を振る。
  * @param {Buffer} pdf - PDFのバイト列。
- * @returns {{title: string | undefined, pages: number, size: number[], sizes: number[][], outline: {title: string, page: number}[], titles: string[]}}
- *   検証に使う値。`titles`は PDF 内のすべての`/Title`。
+ * @returns {{title: string | undefined, pages: number, size: number[], sizes: number[][], outline: {title: string, page: number}[], titles: string[],
+ *   author: string | undefined, subject: string | undefined, keywords: string | undefined}}
+ *   検証に使う値。`titles`は PDF 内のすべての`/Title`。`author`・`subject`・`keywords`は文書情報の値。
  */
 export function readPdf(pdf) {
   const source = pdf.toString('latin1');
@@ -256,7 +257,15 @@ export function readPdf(pdf) {
     return box ? [Number(box[3]) - Number(box[1]), Number(box[4]) - Number(box[2])] : [];
   });
   const titles = [...source.matchAll(/\/Title\s*(?:\(((?:\\.|[^\\)])*)\)|<([0-9A-Fa-f]+)>)/g)].map((match) => decodePdfString(match[1], match[2]));
-  return { title: info ? titleOf(info) : undefined, pages: kids.length, size: sizes[0] ?? [], sizes, outline, titles };
+  /** 文書情報の項目の値。 */
+  const field = (key) => {
+    const match = info && new RegExp(`/${key}\\s*(?:\\(((?:\\\\.|[^\\\\)])*)\\)|<([0-9A-Fa-f]+)>)`).exec(info);
+    return match ? decodePdfString(match[1], match[2]) : undefined;
+  };
+  return {
+    title: info ? titleOf(info) : undefined, pages: kids.length, size: sizes[0] ?? [], sizes, outline, titles,
+    author: field('Author'), subject: field('Subject'), keywords: field('Keywords')
+  };
 }
 
 /** 用紙の幅と高さ（ポイント）が期待値と1ポイント以内で一致することを確かめる。 */
