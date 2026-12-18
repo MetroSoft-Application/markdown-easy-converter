@@ -35,3 +35,7 @@
 
 - `--format md|textile` now converts like the editor, checking that the rendering is kept.
 - Adds `--format epub`, and PDF and EPUB metadata from front matter author and keywords.
+
+## 0.3.4
+
+- Adds `--format xlsx` for Excel grid sheets that show indentation as columns.

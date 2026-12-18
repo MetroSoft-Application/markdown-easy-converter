@@ -28,6 +28,7 @@ describe('cli', { concurrency }, () => {
       [['a.md', '-o', 'a.PDF'], 'pdf'], [['a.md', '-o', 'a.htm'], 'html'], [['a.md', '-o', 'a.pdf', '--format', 'html'], 'html'],
       [['a.md', '-o', 'a.DOCX'], 'docx'], [['a.md', '-o', 'a.docx', '--format', 'pdf'], 'pdf'], [['a.textile', '-o', 'a.MD'], 'md'],
       [['a.md', '-o', 'a.EPUB'], 'epub'], [['a.md', '-o', 'a.epub', '--format', 'pdf'], 'pdf'],
+      [['a.md', '-o', 'a.XLSX'], 'xlsx'], [['a.md', '-o', 'a.xlsx', '--format', 'docx'], 'docx'], [['a.md', '--format', 'xlsx'], 'xlsx'],
       [['a.textile', '-o', 'a.markdown'], 'md'], [['a.md', '-o', 'a.textile'], 'textile'],
     ]) {
       assert.equal(parseArguments(argv).format, format, argv.join(' '));
@@ -35,7 +36,7 @@ describe('cli', { concurrency }, () => {
     assert.equal(parseArguments(['a.md', '--format', 'html', '--watch']).watch, true);
     assert.equal(parseArguments(['a.md', 'b.md', '--merge', '-o', 'b.docx', '--title', 'T']).merge, true);
     assert.equal(parseArguments(['-h']), undefined);
-    const required = /--format html\|pdf\|docx\|epub\|md\|textile is required/;
+    const required = /--format html\|pdf\|docx\|xlsx\|epub\|md\|textile is required/;
     for (const [argv, message] of [
       [['a.md'], required], [['a.md', '-o', 'a.txt'], required], [['a.md', '-o', 'a.doc'], required],
       [['a.md', '--format', 'unknown'], /Invalid format/], [['a.md', '--format', 'word'], /Invalid format/],

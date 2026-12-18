@@ -6,11 +6,12 @@
  * 書式・配置・表示可否・画像寸法は、PDFと同じ印刷CSSを適用した計算済みスタイルと描画結果から読む。
  * Markdown由来の要素と生HTMLを区別せず扱えるようにし、PDFとDOCXで見た目の判断を揃えるため。
  * Wordがそのまま扱えない要素（Mermaid、SVG・WebP画像、リモート画像、OMMLへ変換できない数式）には
- * `data-mve-docx-raster`属性を付け、Node側が要素のスクリーンショットでPNG化する。DOMへの変更はこの属性だけに限る。
+ * `data-mve-docx-raster`属性を付け、Node側が要素のスクリーンショットでPNG化する。DOMへの変更はこの属性と、
+ * rasterMath指定時（XLSX）に独立数式の描画幅を式の幅へ縮める指定（style.display）だけに限る。
  */
 import type {
     DocxBlock, DocxBorder, DocxImage, DocxInline, DocxListFormat, DocxModel, DocxNumbering, DocxParagraph, DocxRunStyle,
-    DocxTable, DocxTableCell, DocxToc
+    DocxExtractOptions, DocxTable, DocxTableCell, DocxToc
 } from './model';
 import { mathmlToOmml, UnsupportedMathError } from './mathml';
 
@@ -31,6 +32,11 @@ interface BlockContext {
     indent: number;
     /** リストの入れ子の深さ（リスト外は-1）。 */
     listLevel: number;
+    /**
+     * 引用とリストの入れ子を合わせた深さ。listLevelと違い上限で丸めない。
+     * 段落・表の`depth`になり、XLSXが列のずれとして使う。表のセル・脚注の中では0から数え直す。
+     */
+    depth: number;
     /** 次に作る段落へ付けるリスト番号。リスト項目の最初の段落だけが番号を持つ。 */
     pending?: { numbering: DocxNumbering; used: boolean };
     /** 最も内側の引用の縦線。 */
@@ -148,6 +154,8 @@ interface ExtractState {
     codeSize: number;
     /** 本文のフォント候補。 */
     bodyFonts: string[];
+    /** すべての数式を画像にする（DocxExtractOptions.rasterMath）。 */
+    rasterMath: boolean;
 }
 
 /** 現在の抽出状態。抽出は1回の同期処理で完了するため、関数引数で引き回さずに保持する。 */
@@ -155,10 +163,11 @@ let state: ExtractState;
 
 /**
  * 印刷用HTMLの本文（`main.mve-print`）を中間モデルへ変換する。
+ * @param options - 抽出の指定。省略時はDOCXの規則（数式はOMMLへ変換する）。
  * @returns 本文・脚注・画像・基準書式・警告。
  * @throws Error - 本文の要素が見つからない場合。
  */
-export function extractDocxModel(): DocxModel {
+export function extractDocxModel(options: DocxExtractOptions = {}): DocxModel {
     const root = document.querySelector('main.mve-print');
     if (!root) throw new Error('DOCX export could not find the rendered document body.');
     const rootStyle = getComputedStyle(root);
@@ -179,14 +188,15 @@ export function extractDocxModel(): DocxModel {
         bodyColor: cssColorToHex(rootStyle.color) ?? '202124',
         bodyFonts: parseFontFamilies(rootStyle.fontFamily),
         bodySize: parseFloat(rootStyle.fontSize) || 16,
-        codeSize: codeFontSize(root)
+        codeSize: codeFontSize(root),
+        rasterMath: options.rasterMath === true
     };
     // 文書内リンクの飛び先になる見出しへ、先にブックマーク名を割り当てる。
     root.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]').forEach((heading, index) => {
         state.bookmarks.set(heading.id, `_mve${index + 1}`);
     });
     const body: DocxBlock[] = [];
-    walkBlocks(root, { quote: 0, indent: 0, listLevel: -1 }, body);
+    walkBlocks(root, { quote: 0, indent: 0, listLevel: -1, depth: 0 }, body);
     return {
         body,
         footnotes: state.footnotes,
@@ -421,6 +431,7 @@ function convertBlock(element: Element, context: BlockContext, output: DocxBlock
             ...context,
             quote: context.quote + 1,
             indent: context.indent + QUOTE_INDENT,
+            depth: context.depth + 1,
             pending: undefined,
             quoteBorder: borderOf(style.borderLeftStyle, style.borderLeftWidth, style.borderLeftColor) ?? context.quoteBorder,
             quoteShading: cssColorToHex(style.backgroundColor) ?? context.quoteShading,
@@ -456,7 +467,8 @@ function paragraphTemplate(element: Element, context: BlockContext): Omit<DocxPa
         quoteGroup: context.quote ? context.quoteGroup : undefined,
         shading: context.quote ? context.quoteShading : undefined,
         list: context.listLevel >= 0 || undefined,
-        indent: context.indent || undefined
+        indent: context.indent || undefined,
+        depth: context.depth || undefined
     };
 }
 
@@ -496,7 +508,9 @@ function applyListNumbering(paragraph: DocxParagraph, context: BlockContext): vo
  */
 function emitPendingNumbering(context: BlockContext, output: DocxBlock[]): void {
     if (!context.pending || context.pending.used) return;
-    const paragraph: DocxParagraph = { type: 'paragraph', list: true, indent: context.indent || undefined, inlines: [] };
+    const paragraph: DocxParagraph = {
+        type: 'paragraph', list: true, indent: context.indent || undefined, depth: context.depth || undefined, inlines: []
+    };
     applyListNumbering(paragraph, context);
     consumePageBreak(paragraph);
     output.push(paragraph);
@@ -531,6 +545,7 @@ function convertList(list: Element, context: BlockContext, output: DocxBlock[]):
             ...context,
             indent: itemIndent,
             listLevel: level,
+            depth: context.depth + 1,
             pending: format === 'none' ? undefined : { numbering: { list: listId, level, format, start }, used: false }
         }, output);
     }
@@ -584,6 +599,7 @@ function codeParagraph(pre: Element, context: BlockContext): DocxParagraph {
         style: 'code',
         quote: context.quote || undefined,
         indent: context.indent || undefined,
+        depth: context.depth || undefined,
         shading: cssColorToHex(preStyle.backgroundColor),
         inlines
     };
@@ -649,7 +665,7 @@ function convertTable(table: HTMLTableElement, context: BlockContext): DocxTable
         }
         return { header: header.has(row), cells: rowCells };
     });
-    return { type: 'table', columns, rows: resultRows, indent: context.indent || undefined };
+    return { type: 'table', columns, rows: resultRows, indent: context.indent || undefined, depth: context.depth || undefined };
 }
 
 /**
@@ -666,7 +682,7 @@ function convertCell(
     cell: HTMLTableCellElement, row: HTMLTableRowElement, span: number, width: number, merged: boolean, context: BlockContext
 ): DocxTableCell {
     const blocks: DocxBlock[] = [];
-    walkBlocks(cell, { quote: 0, indent: 0, listLevel: -1 }, blocks);
+    walkBlocks(cell, { quote: 0, indent: 0, listLevel: -1, depth: 0 }, blocks);
     if (!blocks.length) blocks.push({ type: 'paragraph', ...paragraphTemplate(cell, context), quote: undefined, indent: undefined, inlines: [] });
     const style = getComputedStyle(cell);
     const verticalAlign = style.verticalAlign;
@@ -817,7 +833,7 @@ function footnoteFor(item: Element): number {
     state.pageBreak = false;
     state.footnoteDepth += 1;
     try {
-        walkBlocks(item, { quote: 0, indent: 0, listLevel: -1 }, blocks);
+        walkBlocks(item, { quote: 0, indent: 0, listLevel: -1, depth: 0 }, blocks);
     } finally {
         state.footnoteDepth -= 1;
         state.pageBreak = pageBreak;
@@ -828,11 +844,27 @@ function footnoteFor(item: Element): number {
 
 /**
  * KaTeXの数式を変換する。MathMLをOMMLへ変換できない式は、描画結果の画像にして警告する。
+ * 抽出の指定でrasterMathのとき（XLSX）は、すべての式を警告なしで画像にする。
  * @param node - `.math-node`要素。`math-block`クラスがあれば独立数式。
  * @param builder - 段落の組み立て先。
  */
 function convertMath(node: Element, builder: ParagraphBuilder): void {
     const display = node.classList.contains('math-block') || node.querySelector('.katex-display') !== null;
+    /** 描画結果を画像にして段落へ置く。独立数式は中央揃えの独立段落にする。 */
+    const addImage = (): void => {
+        const source = safeDecode(node.getAttribute('data-math-source') ?? '');
+        const target = node.querySelector('.katex-html') ?? node;
+        // 独立数式の`.katex-html`はブロック表示で本文幅いっぱいに広がり、余白の多い横長の画像になる。
+        // XLSXでは画像を描画寸法のまま置くため、式の幅だけを撮れるよう行内ブロックにする（上下の位置は変わらない）。
+        if (state.rasterMath && display && target instanceof HTMLElement) target.style.display = 'inline-block';
+        const image = rasterImage(target, source);
+        if (display) builder.addCentered(image);
+        else builder.add(image);
+    };
+    if (state.rasterMath) {
+        addImage();
+        return;
+    }
     const math = node.querySelector('.katex-mathml math');
     try {
         if (!math) throw new UnsupportedMathError('math');
@@ -843,10 +875,7 @@ function convertMath(node: Element, builder: ParagraphBuilder): void {
         if (!(error instanceof UnsupportedMathError)) throw error;
         const source = safeDecode(node.getAttribute('data-math-source') ?? '');
         state.warnings.push(`A math expression could not be converted to a Word equation (${error.message}); it was embedded as an image: ${source}`);
-        const target = node.querySelector('.katex-html') ?? node;
-        const image = rasterImage(target, source);
-        if (display) builder.addCentered(image);
-        else builder.add(image);
+        addImage();
     }
 }
 

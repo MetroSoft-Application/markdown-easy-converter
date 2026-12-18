@@ -2,11 +2,12 @@
 
 ![Markdown Easy Convert banner](images/banner.svg)
 
-This document shows the Markdown features that `mve-convert` renders to HTML and PDF. It is converted with:
+This document shows the Markdown features that `mve-convert` renders to HTML, PDF, and EPUB. It is converted with:
 
 ```sh
 mve-convert examples/sample.md --format html --html-embed-images --html-outline
 mve-convert examples/sample.md --format pdf
+mve-convert examples/sample.md --format epub
 ```
 
 [toc]
@@ -51,14 +52,14 @@ Unicode text is preserved: 日本語のテキスト, 한국어, Ελληνικά
 
 ## Table
 
-| Feature | HTML | PDF | Notes |
-| :--- | :---: | :---: | ---: |
-| Headings and outline | ✅ | ✅ | `--html-outline` |
-| Syntax highlighting | ✅ | ✅ | highlight.js |
-| Math | ✅ | ✅ | KaTeX |
-| Mermaid diagrams | ✅ | ✅ | Rendered to SVG |
-| Linked documents | ✅ | — | `--html-linked` |
-| Paper sizes | — | ✅ | A0–A6, B4, B5 |
+| Feature | HTML | PDF | EPUB | Notes |
+| :--- | :---: | :---: | :---: | ---: |
+| Headings and outline | ✅ | ✅ | ✅ | `--html-outline` |
+| Syntax highlighting | ✅ | ✅ | ✅ | highlight.js |
+| Math | ✅ | ✅ | ✅ | KaTeX |
+| Mermaid diagrams | ✅ | ✅ | ✅ | Rendered to SVG |
+| Linked documents | ✅ | — | — | `--html-linked` |
+| Paper sizes | — | ✅ | — | A0–A6, B4, B5 |
 
 ## Code blocks
 

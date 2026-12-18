@@ -8,6 +8,10 @@
  *
  * 不変条件: ページ内のスクリプトは実行しない（PDFと同じ安全条件）。全体の期限・キャンセルはPDFと同じ
  * withRenderControlで制御し、コンテキストは成功・失敗・中断のいずれでも閉じる。ファイルへは書き込まない。
+ *
+ * XLSX（src/xlsx/render.ts）も組版・抽出・画像化までをrenderDocumentModelで共有する（期限切れなどの文言はlabelで切り替える）。
+ * 抽出スクリプトが本文を見つけられない場合の文言（`DOCX export could not find ...`）は、DOCXの既存の出力を変えないため
+ * XLSXでも同じ文言のまま出す。
  */
 import { promises as fs } from 'node:fs';
 import type { BrowserContext, Page } from 'playwright-core';
@@ -16,13 +20,33 @@ import {
     acquirePdfBrowser, buildStandaloneHtml, closePdfContext, limitRemoteImageRequests, pdfPrintViewport, withRenderControl,
     type PdfExportRequest
 } from '../pdf';
-import type { DocxModel } from './model';
+import type { DocxExtractOptions, DocxModel } from './model';
 import { buildDocx, type DocxMedia } from './ooxml';
 
 /** DOCX出力の要求。PDFと同じ本文・CSS・設定・画像方針を使う。Marpのページ寸法指定は使わない。 */
 export interface DocxExportRequest extends Omit<PdfExportRequest, 'preferCssPageSize'> {
     /** ビルド済みの抽出スクリプト（docx-extract.js）の絶対パス。 */
     extractScriptPath: string;
+}
+
+/**
+ * 描画済みページから取り出した中間モデルと画像。DOCXとXLSXの組み立て処理が共有する。
+ */
+export interface RenderedDocument {
+    /** 抽出した中間モデル。 */
+    model: DocxModel;
+    /** `model.images`と同じ添字の画像。取得できなかった画像はundefined。 */
+    media: Array<DocxMedia | undefined>;
+    /** 抽出と画像の取得で出た警告（`model.warnings`を含む）。 */
+    warnings: string[];
+}
+
+/** 抽出の段階の設定。 */
+export interface RenderedDocumentSettings {
+    /** 期限切れ・中断のエラー文言に入れる出力形式名。 */
+    label: 'DOCX' | 'XLSX';
+    /** ブラウザー内の抽出処理へ渡す指定。省略時はDOCXの規則。 */
+    extract?: DocxExtractOptions;
 }
 
 /** DOCX出力の結果。 */
@@ -50,6 +74,26 @@ let extractScript: { path: string; source: string } | undefined;
  * @throws Error - 期限切れ・キャンセル・ブラウザーの障害・抽出の失敗。画像1枚の失敗は警告にとどめる。
  */
 export async function renderDocx(request: DocxExportRequest): Promise<DocxExportResult> {
+    const { model, media, warnings } = await renderDocumentModel(request, { label: 'DOCX' });
+    const docx = buildDocx({
+        model, media,
+        options: normalizePdfOptions(request.options),
+        theme: request.editorTheme ?? 'dark',
+        title: request.title,
+        language: request.language
+    });
+    return { docx, warnings };
+}
+
+/**
+ * 印刷用HTMLを印刷本文幅で組版し、抽出スクリプトで中間モデルを、スクリーンショットで画像を取り出す。
+ * 不変条件: ページ内のスクリプトは実行せず、コンテキストは成功・失敗・中断のいずれでも閉じる。ファイルへは書き込まない。
+ * @param request - 本文・CSS・設定・画像方針・期限・キャンセル・抽出スクリプトのパス。
+ * @param settings - エラー文言の形式名と抽出の指定。
+ * @returns 中間モデル・画像・警告。
+ * @throws Error - 期限切れ・キャンセル・ブラウザーの障害・抽出の失敗。画像1枚の失敗は警告にとどめる。
+ */
+export async function renderDocumentModel(request: DocxExportRequest, settings: RenderedDocumentSettings): Promise<RenderedDocument> {
     const renderTimeoutMs = request.renderTimeoutMs ?? DOCX_RENDER_TIMEOUT_MS;
     const deadlineAt = Date.now() + renderTimeoutMs;
     let context: BrowserContext | undefined;
@@ -63,14 +107,14 @@ export async function renderDocx(request: DocxExportRequest): Promise<DocxExport
     /** 中断時に描画中の処理を止める。 */
     const abortContext = (): void => { void closeContext(); };
     /**
-     * 1つの処理段階を、PDFと同じ期限・キャンセルの規則で実行する。エラー文言は「DOCX …」にする。
+     * 1つの処理段階を、PDFと同じ期限・キャンセルの規則で実行する。エラー文言は「DOCX …」（XLSXなら「XLSX …」）にする。
      * @param operation - 段階の処理。
      * @param stage - 期限切れの文言に入れる段階名。
      * @param lateCleanup - 中断後に完了した処理の資源を解放する処理。
      * @returns 処理の結果。
      */
     const control = <T>(operation: () => Promise<T>, stage: string, lateCleanup?: (value: T) => void): Promise<T> =>
-        withRenderControl(operation, request.signal, deadlineAt, stage, abortContext, lateCleanup, 'DOCX');
+        withRenderControl(operation, request.signal, deadlineAt, stage, abortContext, lateCleanup, settings.label);
     const html = await control(() => buildStandaloneHtml(request), 'HTML build');
     const script = await control(() => readExtractScript(request.extractScriptPath), 'script load');
     const browser = await control(
@@ -91,19 +135,14 @@ export async function renderDocx(request: DocxExportRequest): Promise<DocxExport
         // 画像・フォントの読み込みは有限時間だけ待つ。応答しないリモート画像は上のルート処理が打ち切る。
         await control(() => page.waitForLoadState('load', { timeout: DOCX_ASSET_TIMEOUT_MS }).catch(() => undefined), 'asset load');
         await control(() => page.evaluate('document.fonts.ready.then(() => true)'), 'font load');
+        // 抽出の指定はJSONの値だけなので、文字列へ埋め込んでもスクリプトとして解釈される部分はない。
+        const extractArgument = settings.extract ? JSON.stringify(settings.extract) : '';
         const model = await control(
             () => page.evaluate(`${script}
-;mveDocxExtract.extractDocxModel()`) as Promise<DocxModel>, 'content extraction');
+;mveDocxExtract.extractDocxModel(${extractArgument})`) as Promise<DocxModel>, 'content extraction');
         const warnings = [...model.warnings];
         const media = await control(() => collectMedia(page, model, warnings), 'image capture');
-        const docx = buildDocx({
-            model, media,
-            options: normalizePdfOptions(request.options),
-            theme: request.editorTheme ?? 'dark',
-            title: request.title,
-            language: request.language
-        });
-        return { docx, warnings };
+        return { model, media, warnings };
     } finally {
         request.signal?.removeEventListener('abort', abortContext);
         await closeContext();

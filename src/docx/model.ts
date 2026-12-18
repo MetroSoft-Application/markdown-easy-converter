@@ -110,6 +110,11 @@ export interface DocxParagraph {
     indent?: number;
     /** ぶら下げインデント（twip）。リスト項目の番号・記号を本文の左へ出す幅。 */
     hanging?: number;
+    /**
+     * 引用とリストの入れ子を合わせた構造上の深さ（0は省略）。上限を設けない。
+     * XLSX（Excel方眼紙）が字下げを列のずれで表すために使い、DOCXは使わない（DOCXの字下げは`indent`で表す）。
+     */
+    depth?: number;
     /** リスト項目の番号。 */
     numbering?: DocxNumbering;
     /** 段落の背景色（`RRGGBB`）。コードブロックや、背景のある引用の中の段落で使う。 */
@@ -163,6 +168,8 @@ export interface DocxTable {
     }>;
     /** 表全体の左インデント（twip）。 */
     indent?: number;
+    /** 表が置かれた場所の構造上の深さ（DocxParagraph.depthと同じ数え方、0は省略）。XLSXだけが使う。 */
+    depth?: number;
 }
 
 /** 目次フィールド。既存の目次項目を表示用の結果として持ち、Wordで更新できる。 */
@@ -192,6 +199,18 @@ export interface DocxImage {
     height: number;
     /** 代替テキスト。 */
     alt: string;
+}
+
+/**
+ * 抽出の指定。省略時はDOCXの規則で抽出する。
+ * ブラウザー内の`extractDocxModel`へ`page.evaluate`で渡すため、JSONで表せる値に限る。
+ */
+export interface DocxExtractOptions {
+    /**
+     * すべての数式をOMMLへ変換せず、描画結果の画像にする（既定はfalse）。
+     * Excelのセルは数式（OMML）を表示できないため、XLSX出力で指定する。画像にした数式は警告しない。
+     */
+    rasterMath?: boolean;
 }
 
 /** 抽出結果全体。 */

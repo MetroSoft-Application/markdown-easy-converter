@@ -1,6 +1,6 @@
 /**
  * @fileoverview MarkdownからHTML/PDF/DOCX/EPUBを出力するCLIのエントリポイント。
- * 引数と設定ファイルを検証し、HTML (src/html.ts) / PDF (src/pdf.ts) / DOCX (src/docx/render.ts) / EPUB (src/epub.ts) の出力処理を呼び出して、
+ * 引数と設定ファイルを検証し、HTML (src/html.ts) / PDF (src/pdf.ts) / DOCX (src/docx/render.ts) / XLSX (src/xlsx/render.ts) / EPUB (src/epub.ts) の出力処理を呼び出して、
  * ブラウザー資源を解放する。
  */
 import path from 'node:path';
@@ -12,6 +12,7 @@ import { ensureHtmlExtension, prepareHtmlExport, stripUtf8Bom, writePreparedHtml
 import { acquirePdfBrowser, closePdfBrowser, embedLocalImages, PdfBrowserUnavailableError, renderPdf, template } from './pdf';
 import { renderDocx } from './docx/render';
 import { renderEpub } from './epub';
+import { renderXlsx } from './xlsx/render';
 import type { PdfDocumentInfo } from './pdfInfo';
 import { closePeleRenderer, MermaidDiagramError, renderPeleMermaid } from './runtime/peleMermaid';
 import { MAX_IMAGE_COUNT, MAX_MERMAID_IMAGE_BYTES, resolveMermaidImageSources } from './runtime/mermaidImages';
@@ -50,10 +51,10 @@ export { template as headerFooterTemplate };
 export { mergeRenderedDocuments, resolveMergedLinks };
 
 /**
- * ファイル入力型CLIが受け付ける出力形式。拡張子もこの値（`.html`・`.pdf`・`.docx`・`.epub`・`.md`・`.textile`）になる。
+ * ファイル入力型CLIが受け付ける出力形式。拡張子もこの値（`.html`・`.pdf`・`.docx`・`.xlsx`・`.epub`・`.md`・`.textile`）になる。
  * `md`と`textile`は原文の記法を書き換える。ブラウザーは起動せず、変換前後を比べる描画は同じプロセス内で行う。
  */
-export type OutputFormat = 'html' | 'pdf' | 'docx' | 'epub' | 'md' | 'textile';
+export type OutputFormat = 'html' | 'pdf' | 'docx' | 'xlsx' | 'epub' | 'md' | 'textile';
 
 /**
  * 原文の記法を書き換える出力形式かを判定する。
@@ -142,13 +143,13 @@ export interface Arguments {
 /** CLIバンドル用に複製したレンダラーと印刷素材を格納するディレクトリ。 */
 const assetDir = __dirname;
 /** 受け付けるコマンドラインオプションと対応させるヘルプ文。 */
-const usage = `Usage: mve-convert INPUT.md --format html|pdf|docx|epub|md|textile [-o OUTPUT]
-       mve-convert INPUT.md "docs/**/*.md" --format html|pdf|docx|epub|md|textile --out-dir DIR
-       mve-convert - --format html|pdf|docx|epub|md|textile [-o OUTPUT] < INPUT.md
+const usage = `Usage: mve-convert INPUT.md --format html|pdf|docx|xlsx|epub|md|textile [-o OUTPUT]
+       mve-convert INPUT.md "docs/**/*.md" --format html|pdf|docx|xlsx|epub|md|textile --out-dir DIR
+       mve-convert - --format html|pdf|docx|xlsx|epub|md|textile [-o OUTPUT] < INPUT.md
        mve-convert INPUT.md "docs/**/*.md" --merge --format pdf|docx|epub -o OUTPUT
   INPUT                   File, wildcard pattern (*, ?, **), or - for stdin
-  --format FORMAT         html, pdf, docx, epub, or md / textile to rewrite the syntax;
-                          optional when -o ends in .html, .htm, .pdf, .docx, .epub, .md, .markdown, or .textile
+  --format FORMAT         html, pdf, docx, xlsx (Excel grid sheet), epub, or md / textile to rewrite the syntax;
+                          optional when -o ends in .html, .htm, .pdf, .docx, .xlsx, .epub, .md, .markdown, or .textile
   -o, --output PATH       Output file (default: INPUT with the format's extension); - for stdout
   --watch                 Convert again whenever an input file changes (Ctrl+C to stop)
   --merge                 Combine all inputs, in order, into one PDF, DOCX, or EPUB (-o)
@@ -161,7 +162,7 @@ const usage = `Usage: mve-convert INPUT.md --format html|pdf|docx|epub|md|textil
   --restrict-local-files  Do not read local files outside the workspace root
   --front-matter MODE     auto removes YAML front matter, render keeps it (default: auto)
   --browser-timeout SEC   Browser startup timeout (default: 5)
-  --render-timeout SEC    PDF/DOCX generation timeout (default: 60)
+  --render-timeout SEC    PDF/DOCX/XLSX generation timeout (default: 60)
   --config PATH           JSON export settings (default: nearest ${DEFAULT_CONFIG_FILE_NAME})
   --no-config             Do not look for ${DEFAULT_CONFIG_FILE_NAME}
   --force                 Overwrite existing output files
@@ -283,7 +284,7 @@ export function parseArguments(argv: readonly string[]): Arguments | undefined {
                 renderTimeoutMs = parseTimeoutSeconds('render timeout', value);
                 break;
             case '--format':
-                if (value !== 'html' && value !== 'pdf' && value !== 'docx' && value !== 'epub' && value !== 'md' && value !== 'textile') {
+                if (value !== 'html' && value !== 'pdf' && value !== 'docx' && value !== 'xlsx' && value !== 'epub' && value !== 'md' && value !== 'textile') {
                     throw new Error('Invalid format: ' + value);
                 }
                 format = value;
@@ -321,11 +322,12 @@ export function parseArguments(argv: readonly string[]): Arguments | undefined {
         if (extension === '.html' || extension === '.htm') format = 'html';
         else if (extension === '.pdf') format = 'pdf';
         else if (extension === '.docx') format = 'docx';
+        else if (extension === '.xlsx') format = 'xlsx';
         else if (extension === '.epub') format = 'epub';
         else if (extension === '.md' || extension === '.markdown') format = 'md';
         else if (extension === '.textile') format = 'textile';
     }
-    if (!format) throw new Error('--format html|pdf|docx|epub|md|textile is required.');
+    if (!format) throw new Error('--format html|pdf|docx|xlsx|epub|md|textile is required.');
     if (format !== 'html' && (linked || outline || argv.includes('--html-embed-images') || argv.includes('--html-no-embed-images'))) {
         throw new Error('--html-embed-images, --html-no-embed-images, --html-linked, and --html-outline are HTML-only options.');
     }
@@ -858,7 +860,7 @@ function pdfInfoOf(metadata: Pick<DocumentMetadata, 'authors' | 'description' | 
  * @param page - Markdownの描画にも使用したブラウザーページ。
  * @param html - 描画済み本文。
  * @param options - PDFとHTMLで共有する置換設定。
- * @param format - ページを持つ形式（PDF・DOCX）の場合だけヘッダーとフッターを対象にする。
+ * @param format - ページを持つ形式（PDF・DOCX・XLSX）の場合だけヘッダーとフッターを対象にする。
  * @param title - 置換前の文書タイトル。
  * @returns 置換済みの本文、設定、タイトル。置換ルールがなければ入力をそのまま返す。
  */
@@ -866,8 +868,8 @@ async function replaceOutput(
     page: Page, html: string, options: PdfOptions, format: OutputFormat, title: string
 ): Promise<{ html: string; options: PdfOptions; title: string }> {
     if (!options.textReplacements.some((rule) => rule.pattern.length > 0)) return { html, options, title };
-    /** ヘッダーとフッターがある形式か（EPUBとHTMLにはページがない）。 */
-    const paged = format === 'pdf' || format === 'docx';
+    /** ヘッダーとフッターがある形式か（EPUBとHTMLにはページがない。XLSXは印刷時のヘッダー/フッターを持つ）。 */
+    const paged = format === 'pdf' || format === 'docx' || format === 'xlsx';
     await page.addScriptTag({ path: path.join(assetDir, 'output-replacements.js') });
     const result = await page.evaluate(async ({ markup, rules, header, footer, title }) => {
         const replacement = (globalThis as unknown as {
@@ -1000,8 +1002,8 @@ async function writeStdout(data: string | Buffer): Promise<void> {
 }
 
 /**
- * 1件の原文を描画し、HTML/PDF/DOCX/EPUBの保存と共有資源の解放を完了する。
- * DOCXとEPUBはPDFと同じ本文と印刷CSSから作り、Marpのスライドは通常の文書として出力する（HTMLと同じ）。
+ * 1件の原文を描画し、HTML/PDF/DOCX/XLSX/EPUBの保存と共有資源の解放を完了する。
+ * DOCX・XLSX・EPUBはPDFと同じ本文と印刷CSSから作り、Marpのスライドは通常の文書として出力する（HTMLと同じ）。
  * @param args - 検証済みの変換要求。
  * @returns 書き込み済みの出力パス。標準出力へ書いた場合は空。
  */
@@ -1066,9 +1068,9 @@ async function convertExclusive(args: Arguments): Promise<readonly string[]> {
         const fontFamily = args.fontFamily ?? DEFAULT_FONT_FAMILY_STACK;
         const css = (marpContent?.css ? marpContent.css + '\n' : '') + printContentCss(fontFamily) + '\n'
             + await fs.readFile(path.join(assetDir, 'print-assets.css'), 'utf8');
-        if (args.format === 'docx') {
-            // DOCXは印刷CSSで組版した結果から書式を読むため、利用者のCSSも同じく適用する（色・揃え・表示/非表示に反映される）。
-            const result = await renderDocx({
+        if (args.format === 'docx' || args.format === 'xlsx') {
+            // DOCX・XLSXは印刷CSSで組版した結果から書式を読むため、利用者のCSSも同じく適用する（色・揃え・表示/非表示に反映される）。
+            const request = {
                 html, css,
                 title: replaced.title,
                 documentPath: args.input,
@@ -1082,15 +1084,18 @@ async function convertExclusive(args: Arguments): Promise<readonly string[]> {
                 browserTimeoutMs: args.browserTimeoutMs,
                 renderTimeoutMs: args.renderTimeoutMs,
                 extractScriptPath: path.join(assetDir, 'docx-extract.js')
-            });
+            };
+            const result = args.format === 'docx'
+                ? await renderDocx(request).then(({ docx, warnings }) => ({ bytes: docx, warnings }))
+                : await renderXlsx(request).then(({ xlsx, warnings }) => ({ bytes: xlsx, warnings }));
             for (const warning of result.warnings) (args.onWarning ?? console.warn)(warning);
             args.signal?.throwIfAborted();
             if (args.stdout) {
-                await writeStdout(result.docx);
+                await writeStdout(result.bytes);
                 return [];
             }
             await fs.mkdir(path.dirname(output), { recursive: true });
-            await fs.writeFile(output, result.docx, { flag: args.force ? 'w' : 'wx', signal: args.signal });
+            await fs.writeFile(output, result.bytes, { flag: args.force ? 'w' : 'wx', signal: args.signal });
             args.signal?.throwIfAborted();
             return [output];
         }

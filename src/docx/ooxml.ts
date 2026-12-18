@@ -294,7 +294,7 @@ function separatorBetween(previous: BlockFormat | undefined, current: BlockForma
     if (!separateQuotes && !separateCode) return '';
     const keepQuote = separateCode && !separateQuotes && current.quoteGroup !== undefined;
     let properties = keepQuote && current.leftBorder ? `<w:pBdr>${borderXml('left', current.leftBorder, 8)}</w:pBdr>` : '';
-    properties +='<w:spacing w:before="0" w:after="0" w:line="120" w:lineRule="exact"/>';
+    properties += '<w:spacing w:before="0" w:after="0" w:line="120" w:lineRule="exact"/>';
     if (current.indent) properties += `<w:ind w:left="${Math.round(current.indent)}"/>`;
     return `<w:p><w:pPr>${properties}</w:pPr></w:p>`;
 }
@@ -837,18 +837,18 @@ function packageRelsXml(): string {
 }
 
 /**
- * 文書のプロパティ（タイトル・言語）を作る。作成日時は再現性のため含めない。
+ * 文書のプロパティ（タイトル・言語）を作る。作成日時は再現性のため含めない。XLSXの文書プロパティにも使う。
  * @param title - 文書タイトル。
  * @param language - `--language`の値。
  * @returns docProps/core.xml。
  */
-function corePropertiesXml(title: string, language: string): string {
+export function corePropertiesXml(title: string, language: string): string {
     return `${XML_HEADER}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"`
         + ' xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
         + `<dc:title>${escapeXml(title)}</dc:title><dc:language>${LANGUAGE_TAGS[language] ?? 'en-US'}</dc:language></cp:coreProperties>`;
 }
 
-/** @returns アプリケーションのプロパティ（docProps/app.xml）。 */
-function appPropertiesXml(): string {
+/** @returns アプリケーションのプロパティ（docProps/app.xml）。XLSXと共有する。 */
+export function appPropertiesXml(): string {
     return `${XML_HEADER}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>mve-convert</Application></Properties>`;
 }
