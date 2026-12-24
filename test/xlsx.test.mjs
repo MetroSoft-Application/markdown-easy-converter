@@ -1,8 +1,9 @@
 /**
  * @fileoverview `--format xlsx`（Excel方眼紙）の出力を、生成されたXLSXパッケージ（ZIP内のSpreadsheetML）から検証する。
  * 実行境界: Node（node:test）。CLI を子プロセスで実行し、描画にはテスト用ブラウザーを使う。
- * 入力は examples/xlsx-sample.md の1文書で、字下げ・表・画像・リンク・脚注などのパターンをすべてこの文書で確かめる。
+ * 方眼紙の基本の出力は examples/xlsx-sample.md の1文書で、字下げ・表・画像・リンク・脚注などのパターンをすべてこの文書で確かめる。
  * 例外として、サンプルに入れると印刷が数百ページになるExcelの上限を超える入力だけを、画像を含む別の1文書にまとめる。
+ * `--xlsx-drawio-shapes`（draw.io の図をExcelの図形にする）は、テスト内で組み立てた .drawio.svg を使う別の文書で確かめる。
  * `npm run test:run`では他のテストファイルの後に単独で実行する。上限の文書（17000列の表）の描画が重く、並行して実行すると
  * 時間制限のあるテスト（merge・pdf・docx）を負荷で失敗させるため。
  * 回帰リスク: 字下げが列のずれにならない（構造の深さと列の対応の崩れ）、表の列のマス数・結合・罫線・セル内改行の崩れ、
@@ -13,6 +14,7 @@ import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
 import { describe, test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { browserPath, concurrency, needsBrowser, readZip, run, runWithoutBrowser, withDirectory, writeFiles } from './helpers.mjs';
@@ -136,6 +138,136 @@ function expectCell(cells, ref, text) {
  */
 function rowOf(ref) {
   return Number(/\d+$/.exec(ref)[0]);
+}
+
+/**
+ * XMLの属性値・文字列として書けるようにエスケープする。
+ * @param {string} value - 値。
+ * @returns {string} エスケープした値。
+ */
+function escapeAttribute(value) {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/**
+ * draw.ioと同じ方法（encodeURIComponent→raw deflate→Base64）で、ページ・stencilのXMLを圧縮する。
+ * @param {string} xml - XML。
+ * @returns {string} Base64の文字列。
+ */
+function compressDrawio(xml) {
+  return deflateRawSync(Buffer.from(encodeURIComponent(xml))).toString('base64');
+}
+
+/**
+ * セルの並びからmxGraphModelのXMLを作る。レイヤー（0・1）は自動で加える。
+ * @param {string[]} cells - mxCell要素のXML。
+ * @returns {string} mxGraphModelのXML。
+ */
+function graphModel(cells) {
+  return `<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells.join('')}</root></mxGraphModel>`;
+}
+
+/**
+ * draw.ioのSVG（*.drawio.svg）を作る。ルートのcontent属性に図のファイルを持ち、ブラウザーで画像として表示できる矩形を描く。
+ * @param {string[]} diagrams - 各ページの中身（mxGraphModelのXML、または圧縮した文字列）。
+ * @param {{width: number, height: number, x?: number, y?: number}} view - SVGのviewBox。
+ * @returns {string} SVG文書。
+ */
+function drawioSvg(diagrams, view) {
+  const file = `<mxfile host="test">${diagrams.map((diagram, index) => `<diagram id="p${index}" name="Page-${index + 1}">${diagram}</diagram>`).join('')}</mxfile>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${view.width}" height="${view.height}"`
+    + ` viewBox="${view.x ?? 0} ${view.y ?? 0} ${view.width} ${view.height}" content="${escapeAttribute(file)}">`
+    + `<rect x="${view.x ?? 0}" y="${view.y ?? 0}" width="${view.width}" height="${view.height}" fill="#ccddee"/></svg>`;
+}
+
+/**
+ * mxCell要素のXMLを作る。
+ * @param {Record<string, string>} attributes - mxCellの属性。
+ * @param {string} geometry - mxGeometry要素のXML。
+ * @returns {string} mxCell要素のXML。
+ */
+function mxCell(attributes, geometry) {
+  const text = Object.entries(attributes).map(([key, value]) => ` ${key}="${escapeAttribute(value)}"`).join('');
+  return `<mxCell${text}>${geometry}</mxCell>`;
+}
+
+/**
+ * 頂点のmxGeometryのXMLを作る。
+ * @param {number} x - 左。
+ * @param {number} y - 上。
+ * @param {number} width - 幅。
+ * @param {number} height - 高さ。
+ * @returns {string} mxGeometry要素のXML。
+ */
+function box(x, y, width, height) {
+  return `<mxGeometry x="${x}" y="${y}" width="${width}" height="${height}" as="geometry"/>`;
+}
+
+/** 辺のmxGeometryのXML（経由点なし）。 */
+const EDGE_GEOMETRY = '<mxGeometry relative="1" as="geometry"/>';
+
+/**
+ * 描画パーツの最上位の配置（oneCellAnchor）を読む。
+ * @param {string} drawing - drawing1.xml。
+ * @returns {Array<{column: number, columnOffset: number, row: number, cx: number, cy: number, kind: string, name: string, descr: string,
+ *   diagram: number | undefined, xml: string}>} 配置。kindは最上位の要素の種類（pic・sp・cxnSp・grpSp）、diagramは名前（draw.io N ...）の図の番号。
+ */
+function readAnchors(drawing) {
+  return [...drawing.matchAll(/<xdr:oneCellAnchor>(.*?)<\/xdr:oneCellAnchor>/gs)].map((match) => {
+    const xml = match[1];
+    const first = /<xdr:cNvPr id="\d+" name="([^"]*)"(?: descr="([^"]*)")?/.exec(xml);
+    const diagram = /^draw\.io (\d+) /.exec(first[1])?.[1];
+    return {
+      column: Number(/<xdr:col>(\d+)<\/xdr:col>/.exec(xml)[1]), columnOffset: Number(/<xdr:colOff>(\d+)<\/xdr:colOff>/.exec(xml)[1]),
+      row: Number(/<xdr:row>(\d+)<\/xdr:row>/.exec(xml)[1]),
+      cx: Number(/<xdr:ext cx="(\d+)"/.exec(xml)[1]), cy: Number(/<xdr:ext cx="\d+" cy="(\d+)"/.exec(xml)[1]),
+      kind: /<xdr:(pic|grpSp|sp|cxnSp)\b/.exec(xml)[1], name: first[1], descr: decode(first[2] ?? ''),
+      diagram: diagram === undefined ? undefined : Number(diagram), xml
+    };
+  });
+}
+
+/**
+ * 最上位の配置を、文書の画像1つごとにまとめる。画像はそのまま1件、draw.ioの図は同じ図の番号の連続した配置を1件にする。
+ * @param {ReturnType<typeof readAnchors>} anchors - 最上位の配置。
+ * @returns {Array<{kind: string, descr: string, anchors: ReturnType<typeof readAnchors>, xml: string}>} 画像ごとの配置。
+ *   kindは画像ならpic、図形にした図ならshapes。descrは画像・図の最初の要素の代替テキスト。xmlは図のすべての配置のXML。
+ */
+function readFigures(anchors) {
+  const figures = [];
+  for (const anchor of anchors) {
+    const last = figures.at(-1);
+    if (anchor.diagram !== undefined && last?.diagram === anchor.diagram) {
+      last.anchors.push(anchor);
+      last.xml += anchor.xml;
+    } else {
+      figures.push({ kind: anchor.diagram === undefined ? 'pic' : 'shapes', diagram: anchor.diagram, descr: anchor.descr, anchors: [anchor], xml: anchor.xml });
+    }
+  }
+  return figures;
+}
+
+/**
+ * 要素の枠（xfrmのoffとext、EMU）を読む。
+ * @param {string} xml - 要素のXML。最初のxfrmを読む。
+ * @returns {{x: number, y: number, cx: number, cy: number}} 枠。
+ */
+function frameOf(xml) {
+  const [, x, y, cx, cy] = /<a:xfrm\b[^>]*><a:off x="(-?\d+)" y="(-?\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/.exec(xml).map(Number);
+  return { x, y, cx, cy };
+}
+
+/**
+ * draw.ioの図の要素のXMLから、文字を持つ図形のXMLを探す。
+ * @param {string} xml - 図のすべての配置のXML（readFiguresのxml）。
+ * @param {string} text - 図形の最初の段落の文字。
+ * @returns {string} sp要素のXML。見つからなければ例外。
+ */
+function shapeWithText(xml, text) {
+  const found = [...xml.matchAll(/<xdr:sp\b.*?<\/xdr:sp>/gs)].map((match) => match[0])
+    .find((shape) => decode(/<a:t>(.*?)<\/a:t>/s.exec(shape)?.[1] ?? '') === text);
+  assert.ok(found, `a shape with ${JSON.stringify(text)} is missing`);
+  return found;
 }
 
 describe('xlsx', { concurrency }, () => {
@@ -490,6 +622,376 @@ describe('xlsx', { concurrency }, () => {
       assert.match(merge.stderr, /Invalid --merge: it supports --format pdf, docx, and epub only\./);
       const html = await runWithoutBrowser(['docs/xlsx-sample.md', '-o', 'out.xlsx', '--html-outline'], { cwd: directory });
       assert.equal(html.code, 2);
+      // --xlsx-drawio-shapes は XLSX だけの指定。ほかの形式と併用すると描画前に拒否する。
+      for (const format of ['pdf', 'docx', 'html', 'epub']) {
+        const drawio = await runWithoutBrowser(['docs/xlsx-sample.md', '--format', format, '--xlsx-drawio-shapes'], { cwd: directory });
+        assert.equal(drawio.code, 2, format);
+        assert.match(drawio.stderr, /Invalid --xlsx-drawio-shapes: it supports --format xlsx only\./);
+      }
+    });
+  });
+
+  /**
+   * --xlsx-drawio-shapes で、draw.ioの図を埋め込んだSVG画像を編集できるExcelの図形にする。図全体はグループにせず、
+   *   図形・コネクタ・stencilのまとまりをそれぞれ最上位の配置にし、コネクタの接続先も最上位の図形にする（グループ化の解除をしなくても接続が有効）。
+   * shapes: 角丸四角形（調整値）・ひし形・楕円の標準図形、文字だけのセル（塗り・線なし）、色・文字色、HTMLのラベルの改行と要素の除去、
+   *   コンテナの子の位置（親の位置からの相対）、非表示のセルを描かないこと、stencil を色ごとのフリーフォームのグループにすること、
+   *   対応のない図形を四角形にして警告すること。
+   * edges: 図形の接続点どうしの直線はコネクタで、接続先の図形のID・接続点の番号を参照すること。直交の辺は折れ線のフリーフォーム、
+   *   破線・矢印（Excelにない矢印は省いて警告）、辺のラベルの文字枠、折りたたまれた子への辺を表示される祖先へつなぐこと。
+   * range: スキーマの範囲を超える余白・回転・線の太さ、プロトタイプの名前のdirectionでも、図を画像へ戻さず範囲内の値で書くこと。
+   * pages: 圧縮されたページを展開し、複数ページではSVGの寸法に合うページを選ぶこと。
+   * fallback: draw.ioの図でないSVGは画像のまま（警告なし）、壊れた図は画像にして警告すること。図形にした図の画像のパーツは作らない。
+   * compat: 指定しなければ、すべて従来どおり画像で、図形にした図の要素はその画像の枠の中に収まること。
+   */
+  test('--xlsx-drawio-shapes writes draw.io diagrams as editable Excel shapes', needsBrowser, async () => {
+    await withDirectory(async (directory) => {
+      const stencil = compressDrawio('<shape w="60" h="40" aspect="variable"><foreground><rect x="0" y="0" w="60" h="40"/><fillstroke/>'
+        + '<fillcolor color="#0000ff"/><ellipse x="10" y="10" w="20" h="20"/><fill/>'
+        + '<path><move x="0" y="40"/><arc rx="30" ry="20" x-axis-rotation="0" large-arc-flag="0" sweep-flag="1" x="60" y="40"/></path><stroke/>'
+        + '</foreground></shape>');
+      const main = graphModel([
+        mxCell({ id: 'start', value: '開始', style: 'rounded=1;whiteSpace=wrap;html=1;fillColor=#e8f5e9;strokeColor=#2e7d32;fontColor=#1b5e20;', vertex: '1', parent: '1' }, box(0, 0, 100, 40)),
+        mxCell({ id: 'check', value: '<b>判定</b><br>する?', style: 'rhombus;whiteSpace=wrap;html=1;', vertex: '1', parent: '1' }, box(200, -20, 120, 80)),
+        mxCell({ id: 'yes', value: 'はい', style: 'edgeStyle=none;html=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;', edge: '1', parent: '1', source: 'start', target: 'check' }, EDGE_GEOMETRY),
+        mxCell({ id: 'end', value: '終了', style: 'ellipse;whiteSpace=wrap;html=1;', vertex: '1', parent: '1' }, box(400, 120, 120, 60)),
+        mxCell({ id: 'route', value: '', style: 'edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;startArrow=oval;endArrow=ERmany;', edge: '1', parent: '1', source: 'check', target: 'end' }, EDGE_GEOMETRY),
+        mxCell({ id: 'note', value: '注記', style: 'text;html=1;', vertex: '1', parent: '1' }, box(0, 100, 80, 20)),
+        mxCell({ id: 'stencil', value: '', style: `shape=stencil(${stencil});fillColor=#ff0000;`, vertex: '1', parent: '1' }, box(0, 140, 60, 40)),
+        mxCell({ id: 'aws', value: 'AWS', style: 'shape=mxgraph.aws4.lambda;', vertex: '1', parent: '1' }, box(100, 140, 40, 40)),
+        mxCell({ id: 'container', value: '', style: 'group', vertex: '1', parent: '1' }, box(300, 200, 100, 60)),
+        mxCell({ id: 'child', value: '子', style: 'whiteSpace=wrap;', vertex: '1', parent: 'container' }, box(10, 20, 50, 30)),
+        mxCell({ id: 'hidden', value: '隠し', style: '', vertex: '1', parent: '1', visible: '0' }, box(0, 200, 40, 20)),
+        // UserObject（Mermaidから作った図など）はIDとラベルを外側の要素に持つ。
+        `<UserObject label="包み" id="wrapped">${mxCell({ style: '', vertex: '1', parent: '1' }, box(150, 200, 60, 30))}</UserObject>`,
+        // 辺のラベルの垂直のずれ（y=20）は、右向きの線ではdraw.ioと同じく線の上側（yが小さい側）へずらす。
+        mxCell({ id: 'free', value: '上のラベル', style: 'edgeStyle=none;html=1;endArrow=toString;', edge: '1', parent: '1' },
+          '<mxGeometry y="20" relative="1" as="geometry"><mxPoint x="0" y="300" as="sourcePoint"/><mxPoint x="100" y="300" as="targetPoint"/></mxGeometry>'),
+        // 既定の向き（east）の台形は、Excelの台形と同じ向き（回転なし）。
+        mxCell({ id: 'trap', value: '台形', style: 'shape=trapezoid;whiteSpace=wrap;', vertex: '1', parent: '1' }, box(200, 300, 80, 40)),
+        // Objectのプロトタイプの名前は図形名として扱わない。
+        mxCell({ id: 'proto', value: 'プロト', style: 'shape=constructor;', vertex: '1', parent: '1' }, box(300, 300, 40, 40)),
+        // 折りたたまれたコンテナ自身は描き、子は描かない。
+        mxCell({ id: 'fold', value: '畳んだ枠', style: '', vertex: '1', parent: '1', collapsed: '1' }, box(400, 300, 100, 40)),
+        mxCell({ id: 'folded', value: '畳まれた子', style: '', vertex: '1', parent: 'fold' }, box(10, 10, 50, 20)),
+        // 折りたたまれたコンテナの子への辺は、draw.ioと同じく表示される祖先（畳んだ枠）につなぐ。
+        mxCell({ id: 'toFolded', value: '', style: 'edgeStyle=none;html=1;exitX=1;exitY=0.5;', edge: '1', parent: '1', source: 'trap', target: 'folded' }, EDGE_GEOMETRY)
+      ]);
+      // スキーマの範囲を超える値: 巨大な余白はint32へ、巨大な回転は0〜360度へ丸め、太すぎる線は上限へ丸める（画像へ戻さない）。
+      // directionがプロトタイプの名前なら既定の向き（east）として扱う。太い線（幅500px）は外接枠を線幅の半分だけ広げる。
+      const range = graphModel([
+        mxCell({ id: 'pad', value: '余白', style: 'spacing=400000;', vertex: '1', parent: '1' }, box(100, 100, 40, 20)),
+        mxCell({ id: 'spin', value: '', style: `shape=stencil(${stencil});rotation=100000000;`, vertex: '1', parent: '1' }, box(160, 100, 30, 20)),
+        mxCell({ id: 'dir', value: '向き', style: 'triangle;direction=constructor;', vertex: '1', parent: '1' }, box(220, 100, 40, 30)),
+        mxCell({ id: 'thick', value: '太線', style: 'strokeWidth=500;', vertex: '1', parent: '1' }, box(300, 300, 40, 20)),
+        // 負・極端なarcSizeでも角丸の調整値は0〜50000の整数（指数表記にしない）。
+        mxCell({ id: 'arcNeg', value: '負の角', style: 'rounded=1;arcSize=-1e300;', vertex: '1', parent: '1' }, box(280, 100, 40, 20)),
+        // 非表示のグループ（G）の中の端点（T）への辺は、draw.ioと同じく描かない（外側のコンテナVへ付け替えない）。
+        mxCell({ id: 'V', value: '外枠', style: 'group', vertex: '1', parent: '1' }, box(100, 180, 120, 60)),
+        mxCell({ id: 'G', value: '', style: 'group', vertex: '1', parent: 'V', visible: '0' }, box(10, 10, 100, 40)),
+        mxCell({ id: 'T', value: '隠れた端点', style: '', vertex: '1', parent: 'G' }, box(5, 5, 40, 20)),
+        // 端点の座標（sourcePoint・targetPoint）が保存されていても、draw.ioと同じく線を描かない。
+        mxCell({ id: 'toHidden', value: '', style: 'edgeStyle=none;html=1;', edge: '1', parent: '1', source: 'pad', target: 'T' },
+          '<mxGeometry relative="1" as="geometry"><mxPoint x="140" y="110" as="sourcePoint"/><mxPoint x="300" y="300" as="targetPoint"/></mxGeometry>')
+      ]);
+      // stencilの宣言の幅・高さが極小だと、図形の枠へ伸縮した経路の座標がスキーマの範囲を超えるため、図を画像のまま残す。
+      const tinyStencil = compressDrawio('<shape w="0.000000000001" h="0.000000000001" aspect="variable"><foreground>'
+        + '<path><move x="0" y="0"/><line x="100" y="100"/></path><stroke/></foreground></shape>');
+      const tiny = graphModel([mxCell({ id: 'tiny', value: '', style: `shape=stencil(${tinyStencil});`, vertex: '1', parent: '1' }, box(0, 0, 40, 20))]);
+      // 枠の幅・高さが0のセルのstencilも、書き出し時の経路の幅（1EMU）で伸縮した座標が範囲を超えるため、画像のまま残す。
+      const zeroStencil = compressDrawio('<shape w="1e-30" h="1e-30" aspect="variable"><foreground>'
+        + '<path><move x="0" y="0"/><line x="1" y="1"/></path><stroke/></foreground></shape>');
+      const zero = graphModel([
+        mxCell({ id: 'base', value: '基準', style: '', vertex: '1', parent: '1' }, box(0, 0, 40, 20)),
+        mxCell({ id: 'zero', value: '', style: `shape=stencil(${zeroStencil});`, vertex: '1', parent: '1' }, box(20, 10, 0, 0))
+      ]);
+      // SVGのviewBoxが巨大だと、画像の枠へ収める縮尺で図形が1EMU未満に縮むため、画像のまま残す。
+      const hugeView = drawioSvg([graphModel([mxCell({ id: 'v', value: '巨大な枠', style: '', vertex: '1', parent: '1' }, box(0, 0, 40, 20))])],
+        { width: 10000000000, height: 10000000000 }).replace(/ width="10000000000" height="10000000000"/, ' width="40" height="20"');
+      const pageOne = graphModel([mxCell({ id: 'p1', value: '一ページ目', style: '', vertex: '1', parent: '1' }, box(0, 0, 200, 100))]);
+      const pageTwo = graphModel([mxCell({ id: 'p2', value: '二ページ目', style: '', vertex: '1', parent: '1' }, box(0, 0, 80, 40))]);
+      await writeFiles(directory, {
+        'docs/images/main.drawio.svg': drawioSvg([main], { x: -1, y: -21, width: 522, height: 362 }),
+        'docs/images/pages.drawio.svg': drawioSvg([compressDrawio(pageOne), compressDrawio(pageTwo)], { x: -0.5, y: -0.5, width: 81, height: 41 }),
+        'docs/images/plain.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20"><rect width="40" height="20" fill="#336699"/></svg>',
+        'docs/images/broken.drawio.svg': drawioSvg(['!!! not a compressed page !!!'], { width: 40, height: 20 }),
+        // 負の幅はExcelが開けない値のため、図形にせず画像にする。
+        'docs/images/negative.drawio.svg': drawioSvg([graphModel([mxCell({ id: 'n', value: '負', style: '', vertex: '1', parent: '1' }, box(0, 0, -50, 20))])],
+          { width: 50, height: 20 }),
+        'docs/images/range.drawio.svg': drawioSvg([range], { x: 50, y: 50, width: 540, height: 520 }),
+        'docs/images/tiny.drawio.svg': drawioSvg([tiny], { width: 40, height: 20 }),
+        'docs/images/zero.drawio.svg': drawioSvg([zero], { width: 40, height: 20 }),
+        'docs/images/huge-view.drawio.svg': hugeView,
+        'docs/drawio.md': [
+          '# 図', '',
+          '![メインの図](images/main.drawio.svg)', '',
+          '![複数ページ](images/pages.drawio.svg)', '',
+          '![普通のSVG](images/plain.svg)', '',
+          '![壊れた図](images/broken.drawio.svg)', '',
+          '![負の幅](images/negative.drawio.svg)', '',
+          '![範囲外の値](images/range.drawio.svg)', '',
+          '![極小のstencil](images/tiny.drawio.svg)', '',
+          '![大きさ0のstencil](images/zero.drawio.svg)', '',
+          '![巨大なviewBox](images/huge-view.drawio.svg)', ''
+        ].join('\n')
+      });
+      const [shapes, pictures] = await Promise.all([
+        run(['docs/drawio.md', '-o', 'shapes.xlsx', '--xlsx-drawio-shapes', '--json'], { cwd: directory }),
+        run(['docs/drawio.md', '-o', 'pictures.xlsx', '--json'], { cwd: directory })
+      ]);
+      assert.equal(shapes.code, 0, shapes.stderr);
+      assert.equal(pictures.code, 0, pictures.stderr);
+      assert.deepEqual(JSON.parse(pictures.stdout).results[0].warnings, []);
+      const warnings = JSON.parse(shapes.stdout).results[0].warnings;
+      assert.deepEqual(warnings.filter((warning) => !warning.startsWith('A draw.io diagram could not be converted')), [
+        'A draw.io diagram has shapes with no Excel equivalent; they were drawn as rectangles: constructor, mxgraph.aws4.lambda: メインの図',
+        'A draw.io diagram has arrowheads with no Excel equivalent; they were omitted: ERmany, toString: メインの図'
+      ]);
+      assert.equal(warnings.filter((warning) => /^A draw\.io diagram could not be converted to Excel shapes and was placed as a picture \(.+\): 壊れた図$/.test(warning)).length, 1,
+        JSON.stringify(warnings));
+      assert.ok(warnings.includes('A draw.io diagram could not be converted to Excel shapes and was placed as a picture '
+        + '(the diagram has coordinates, sizes, or line widths outside the range Excel accepts): 負の幅'), JSON.stringify(warnings));
+      assert.ok(warnings.includes('A draw.io diagram could not be converted to Excel shapes and was placed as a picture '
+        + '(the diagram has coordinates, sizes, or line widths outside the range Excel accepts): 極小のstencil'), JSON.stringify(warnings));
+      for (const alt of ['大きさ0のstencil', '巨大なviewBox']) {
+        assert.ok(warnings.includes('A draw.io diagram could not be converted to Excel shapes and was placed as a picture '
+          + `(the diagram has coordinates, sizes, or line widths outside the range Excel accepts): ${alt}`), JSON.stringify(warnings));
+      }
+
+      const parts = readZip(await readFile(path.join(directory, 'shapes.xlsx')));
+      await assertWellFormed(parts);
+      const drawing = parts.get('xl/drawings/drawing1.xml').toString('utf8');
+      const anchors = readAnchors(drawing);
+      const figures = readFigures(anchors);
+      assert.deepEqual(figures.map((figure) => [figure.kind, figure.descr]),
+        [['shapes', 'メインの図'], ['shapes', '複数ページ'], ['pic', '普通のSVG'], ['pic', '壊れた図'], ['pic', '負の幅'], ['shapes', '範囲外の値'], ['pic', '極小のstencil'],
+          ['pic', '大きさ0のstencil'], ['pic', '巨大なviewBox']]);
+      // 図全体をグループにせず、図の要素（図形・コネクタ・stencilのまとまり）をそれぞれ最上位の配置にする。代替テキストは図の最初の要素だけ。
+      assert.deepEqual([...new Set(figures[0].anchors.map((anchor) => anchor.kind))].sort(), ['cxnSp', 'grpSp', 'sp']);
+      for (const figure of figures.filter((item) => item.kind === 'shapes')) {
+        assert.ok(figure.anchors.slice(1).every((anchor) => anchor.descr === ''), 'only the first element has the alt text');
+      }
+      // 図形にした図の画像は書かず、画像のまま置いた6枚だけがパーツになる（パーツの番号は文書内の画像の通し番号）。画像の名前は画像だけの連番。
+      assert.deepEqual([...parts.keys()].filter((name) => name.startsWith('xl/media/')).sort(),
+        ['xl/media/image3.png', 'xl/media/image4.png', 'xl/media/image5.png', 'xl/media/image7.png', 'xl/media/image8.png', 'xl/media/image9.png']);
+      assert.deepEqual(anchors.filter((anchor) => anchor.kind === 'pic').map((anchor) => anchor.name), ['Picture 1', 'Picture 2', 'Picture 3', 'Picture 4', 'Picture 5', 'Picture 6']);
+      assert.ok(!/prst="(?:Object|toString|constructor)"/.test(drawing), 'prototype names are not written as shape names');
+      assert.ok(!/type="function/.test(drawing), 'prototype names are not written as arrowheads');
+      const ids = [...drawing.matchAll(/<xdr:cNvPr id="(\d+)"/g)].map((match) => match[1]);
+      assert.equal(new Set(ids).size, ids.length, 'shape ids are unique in the drawing');
+      // 配置のセル（列・列内のずれ）と、要素のxfrmに書くシート上の横の位置が一致する（列の幅は一定の24px）。
+      for (const anchor of anchors.filter((item) => item.kind !== 'pic')) {
+        assert.ok(Math.abs(anchor.column * 24 * 9525 + anchor.columnOffset - Math.max(0, frameOf(anchor.xml).x)) <= 1, `cell of ${anchor.name}`);
+        assert.deepEqual([anchor.cx, anchor.cy], [frameOf(anchor.xml).cx, frameOf(anchor.xml).cy], `size of ${anchor.name}`);
+      }
+
+      // 指定なしの出力の画像の枠の中に、図の要素が収まる（横は画像の左端から右端まで、縦は画像の行から次の画像の行の前まで）。
+      const before = readAnchors(readZip(await readFile(path.join(directory, 'pictures.xlsx'))).get('xl/drawings/drawing1.xml').toString('utf8'));
+      assert.deepEqual(before.map((anchor) => anchor.kind), ['pic', 'pic', 'pic', 'pic', 'pic', 'pic', 'pic', 'pic', 'pic']);
+      for (const [index, figure] of figures.entries()) {
+        const picture = before[index];
+        const left = picture.column * 24 * 9525 + picture.columnOffset;
+        // 画像のxfrmのoffは0のため、枠の検査は図形にした図の要素だけに行う。
+        for (const anchor of figure.kind === 'shapes' ? figure.anchors : []) {
+          const frame = frameOf(anchor.xml);
+          assert.ok(frame.x >= left - 9525 && frame.x + frame.cx <= left + picture.cx + 9525, `figure ${index} ${anchor.name} x`);
+          assert.ok(anchor.row >= picture.row && (!before[index + 1] || anchor.row < before[index + 1].row), `figure ${index} ${anchor.name} row`);
+        }
+        if (figure.kind === 'pic') assert.deepEqual([figure.anchors[0].column, figure.anchors[0].row, figure.anchors[0].cx, figure.anchors[0].cy],
+          [picture.column, picture.row, picture.cx, picture.cy], `picture ${index}`);
+      }
+
+      const group = figures[0].xml;
+      // 角丸四角形: 色・文字色・調整値（短辺40pxの15%で半径6px → 15000）。
+      const start = shapeWithText(group, '開始');
+      assert.match(start, /<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 15000"\/><\/a:avLst>/);
+      assert.match(start, /<a:solidFill><a:srgbClr val="E8F5E9"\/><\/a:solidFill><a:ln w="\d+"><a:solidFill><a:srgbClr val="2E7D32"\/>/);
+      assert.match(start, /<a:srgbClr val="1B5E20"\/>/);
+      // 位置は「開始」（モデル座標の原点にある100×40の図形）からの相対位置を、図の縮尺で割ってモデル座標に戻して確かめる。
+      const origin = frameOf(start);
+      const scale = origin.cx / (100 * 9525);
+      assert.ok(Math.abs(origin.cy / (40 * 9525) - scale) < 1e-4, `the diagram keeps its aspect ratio (${scale})`);
+      /** 要素の枠を、「開始」の左上を原点にしたモデル座標（px）で返す。 */
+      const model = (xml) => {
+        const frame = frameOf(xml);
+        return { x: (frame.x - origin.x) / scale / 9525, y: (frame.y - origin.y) / scale / 9525, width: frame.cx / scale / 9525, height: frame.cy / scale / 9525 };
+      };
+      /** モデル座標の枠が期待の値（px）と0.01px未満で一致することを確かめる。 */
+      const near = (xml, expected, label) => {
+        const actual = model(xml);
+        for (const [key, value] of Object.entries(expected)) assert.ok(Math.abs(actual[key] - value) < 0.01, `${label} ${key} ${actual[key]} vs ${value}`);
+      };
+      // ひし形: HTMLのラベルは<br>で段落を分け、<b>などの要素を除く。
+      const check = shapeWithText(group, '判定');
+      assert.match(check, /prst="diamond"/);
+      assert.deepEqual([...check.matchAll(/<a:t>(.*?)<\/a:t>/g)].map((match) => match[1]), ['判定', 'する?']);
+      assert.match(shapeWithText(group, '終了'), /prst="ellipse"/);
+      // 文字だけのセルは塗り・線なしのテキストボックス。
+      const note = shapeWithText(group, '注記');
+      assert.match(note, /txBox="1"/);
+      assert.match(note, /<a:prstGeom prst="rect"><a:avLst><\/a:avLst><\/a:prstGeom><a:noFill\/><a:ln><a:noFill\/><\/a:ln>/);
+      // コンテナの子は親の位置（300, 200）からの相対位置。
+      near(shapeWithText(group, '子'), { x: 310, y: 220, width: 50, height: 30 }, '子');
+      // 対応のない図形は四角形。非表示のセルは描かない。
+      assert.match(shapeWithText(group, 'AWS'), /prst="rect"/);
+      assert.ok(!drawing.includes('隠し'), 'hidden cells are not drawn');
+      assert.ok(!drawing.includes('畳まれた子'), 'children of a collapsed container are not drawn');
+      assert.match(shapeWithText(group, '畳んだ枠'), /prst="rect"/);
+      assert.match(shapeWithText(group, 'プロト'), /prst="rect"/);
+      // 台形は回転せず、セルの枠のまま。
+      const trapezoid = shapeWithText(group, '台形');
+      assert.match(trapezoid, /<a:xfrm><a:off x="\d+" y="\d+"\/><a:ext cx="\d+" cy="\d+"\/><\/a:xfrm><a:prstGeom prst="trapezoid">/);
+      near(trapezoid, { x: 200, y: 300, width: 80, height: 40 }, '台形');
+      // 辺のラベルの中心は、線（y=300）の20px上（y=280）。
+      const above = shapeWithText(group, '上のラベル');
+      const label = model(above);
+      assert.ok(Math.abs(label.y + label.height / 2 - 280) < 0.01, `label center y ${label.y + label.height / 2}`);
+      near(shapeWithText(group, '包み'), { x: 150, y: 200 }, '包み');
+      // stencil は色ごとのフリーフォーム（赤の塗りと線の四角形、青の塗りの楕円、黒の線の円弧）をグループにする。
+      const stencilGroup = /<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="\d+" name="draw\.io 1 Group \d+"\/>.*?<\/xdr:grpSp>/s.exec(group)?.[0];
+      assert.ok(stencilGroup, 'the stencil is a small group of its own');
+      // まとまりの枠はシート上の位置・大きさ、子の座標空間（chOff・chExt）はモデル座標の枠（0, 140, 60×40）。
+      near(stencilGroup, { x: 0, y: 140, width: 60, height: 40 }, 'stencil');
+      assert.match(stencilGroup, new RegExp(`<a:chOff x="0" y="${140 * 9525}"/><a:chExt cx="${60 * 9525}" cy="${40 * 9525}"/>`));
+      const stencilShapes = [...stencilGroup.matchAll(/<xdr:sp\b.*?<\/xdr:sp>/gs)].map((match) => match[0]);
+      assert.equal(stencilShapes.length, 3);
+      assert.match(stencilShapes[0], /<a:custGeom>.*<a:lnTo>.*<\/a:custGeom><a:solidFill><a:srgbClr val="FF0000"\/><\/a:solidFill><a:ln w="\d+">/s);
+      assert.match(stencilShapes[1], /<a:custGeom>.*<a:cubicBezTo>.*<\/a:custGeom><a:solidFill><a:srgbClr val="0000FF"\/><\/a:solidFill><a:ln><a:noFill\/><\/a:ln>/s);
+      // 円弧（半円）は3次ベジェ曲線2つにし、終点は輪郭の右下（図形の幅・高さ）になる。
+      const arc = /<a:path w="(\d+)" h="(\d+)" fill="none">(.*?)<\/a:path>/s.exec(stencilShapes[2]);
+      assert.ok(arc, 'the arc is an unfilled path');
+      const curves = [...arc[3].matchAll(/<a:cubicBezTo>.*?<\/a:cubicBezTo>/gs)].map((match) => match[0]);
+      assert.equal(curves.length, 2);
+      assert.match(curves[1], new RegExp(`<a:pt x="${arc[1]}" y="${arc[2]}"/></a:cubicBezTo>$`));
+      assert.match(stencilShapes[2], /<a:noFill\/><a:ln w="\d+"><a:solidFill><a:srgbClr val="000000"\/>/);
+      // 接続点どうしの直線は、図形（開始の右・判定の左）に接続したコネクタ。辺のラベルは文字枠。
+      /** 図形のIDを読む。 */
+      const idOf = (shape) => /<xdr:cNvPr id="(\d+)"/.exec(shape)[1];
+      const connector = /<xdr:cxnSp\b.*?<\/xdr:cxnSp>/s.exec(group)?.[0];
+      assert.ok(connector, 'the straight edge is a connector');
+      assert.match(connector, new RegExp(`<a:stCxn id="${idOf(start)}" idx="3"/><a:endCxn id="${idOf(check)}" idx="1"/>`));
+      // コネクタは開始の右端の中央（100, 20）から判定の左端の中央（200, 20）まで。
+      near(connector, { x: 100, y: 20, width: 100, height: 0 }, 'connector');
+      // 接続先の図形も接続するコネクタも、どれかのグループの中ではなく最上位の配置にある（グループ化の解除をしなくても接続が有効）。
+      for (const id of [idOf(start), idOf(check), idOf(connector)]) {
+        const owner = figures[0].anchors.find((anchor) => anchor.xml.includes(`<xdr:cNvPr id="${id}" `));
+        assert.ok(owner && owner.kind !== 'grpSp' && new RegExp(`^.{0,400}?<xdr:cNvPr id="${id}" `, 's').test(owner.xml), `element ${id} is top-level`);
+      }
+      assert.match(connector, /prst="straightConnector1".*<a:tailEnd type="triangle" w="med" len="med"\/>/s);
+      assert.match(shapeWithText(group, 'はい'), /txBox="1"/);
+      // 直交の辺は折れ線のフリーフォーム（3区間）で、破線、始点は丸、Excelにない終点の矢印は省く。
+      const route = /<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="\d+" name="draw\.io 1 Freeform \d+"\/>.*?<\/xdr:sp>/s.exec(group)?.[0];
+      assert.ok(route, 'the orthogonal edge is a freeform');
+      assert.equal([...route.matchAll(/<a:lnTo>/g)].length, 3);
+      assert.match(route, /<a:path w="\d+" h="\d+" fill="none">/);
+      assert.match(route, /<a:prstDash val="dash"\/><a:headEnd type="oval" w="med" len="med"\/><\/a:ln>/);
+      assert.ok(!/tailEnd/.test(route), 'the unsupported arrowhead is omitted');
+
+      // 折りたたまれた子への辺は、台形の右端（280, 320）から畳んだ枠の左（接続点1）へのコネクタ。台形は接続点を付けない図形のため
+      // 始点は接続しない。
+      const fold = shapeWithText(group, '畳んだ枠');
+      const connectors = [...group.matchAll(/<xdr:cxnSp\b.*?<\/xdr:cxnSp>/gs)].map((match) => match[0]);
+      const toFold = connectors.find((xml) => xml.includes(`<a:endCxn id="${idOf(fold)}" idx="1"/>`));
+      assert.ok(toFold, 'the edge to a collapsed child connects to the visible container');
+      near(toFold, { x: 280, y: 320, width: 120, height: 0 }, 'toFold');
+      assert.ok(!toFold.includes('<a:stCxn'), 'the trapezoid has no connection sites');
+      // 余白はint32（ST_Coordinate32）、回転は0以上360度未満（ST_Angle）、線の太さはST_LineWidthの範囲で書く。
+      const rangeGroup = figures[5].xml;
+      assert.match(shapeWithText(rangeGroup, '余白'), /lIns="2147483647" tIns="2147483647" rIns="2147483647" bIns="2147483647"/);
+      for (const [, name, value] of drawing.matchAll(/ (lIns|tIns|rIns|bIns|rot)="(-?\d+)"/g)) {
+        assert.ok(Number(value) >= 0 && Number(value) <= (name === 'rot' ? 21599999 : 2147483647), `${name}=${value}`);
+      }
+      assert.ok([...drawing.matchAll(/ rot="(\d+)"/g)].some((match) => match[1] === String(280 * 60000)), 'a huge rotation is reduced modulo 360 degrees');
+      for (const [, width] of drawing.matchAll(/<a:ln w="(\d+)"/g)) assert.ok(Number(width) <= 20116800, `line width ${width}`);
+      assert.match(shapeWithText(rangeGroup, '太線'), /<a:ln w="\d+">/);
+      // 既定の向き（east）の三角形は、上向きのExcelの三角形を90度回したもの。幅と高さが入れ替わるためラベルは別の文字枠になる。
+      assert.match(rangeGroup, /<a:xfrm rot="5400000"><a:off x="-?\d+" y="-?\d+"\/><a:ext cx="\d+" cy="\d+"\/><\/a:xfrm><a:prstGeom prst="triangle">/);
+      assert.match(shapeWithText(rangeGroup, '向き'), /txBox="1"/);
+      assert.match(shapeWithText(rangeGroup, '負の角'), /<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 0"\/><\/a:avLst>/);
+      for (const [, value] of drawing.matchAll(/fmla="val ([^"]*)"/g)) assert.match(value, /^-?\d+$/, `adjust value ${value}`);
+      assert.ok(!drawing.includes('隠れた端点'), 'cells in a hidden group are not drawn');
+      assert.ok(!rangeGroup.includes('<xdr:cxnSp'), 'an edge to a cell in a hidden group is not drawn');
+
+      // 複数ページ: SVGの寸法（81×41）に合う2ページ目を選ぶ。
+      assert.match(figures[1].xml, /<a:t>二ページ目<\/a:t>/);
+      assert.ok(!figures[1].xml.includes('一ページ目'), 'the other page is not drawn');
+    });
+  });
+
+  /**
+   * 深い入れ子（8000段）の頂点へ多数（8000本）の辺がつながる図でも、辺の端点の判定がセルごとに1回で済み、
+   * 処理時間がセル数に比例すること（入れ子の深さ×辺の数で伸びると、細工した図で変換が長く止まり、期限も効かない）。
+   * 同じ文書をオプションなし（図を画像にする）で変換した時間を基準にし、比で判定する（マシンの速さに左右されないため）。
+   * 比は環境で変わる。端点の判定を覚えていなかった版では約3.5〜5.5倍、覚える版では約1.1倍だった。
+   */
+  test('--xlsx-drawio-shapes keeps deep nesting with many edges proportional to the cell count', needsBrowser, async () => {
+    await withDirectory(async (directory) => {
+      const depth = 8000;
+      const cells = [mxCell({ id: 'a', value: 'A', style: '', vertex: '1', parent: '1' }, box(0, 0, 40, 20))];
+      for (let index = 0; index < depth; index += 1) {
+        cells.push(mxCell({ id: `n${index}`, value: '', style: '', vertex: '1', parent: index ? `n${index - 1}` : '1' }, box(0, 0, 40, 20)));
+      }
+      for (let index = 0; index < depth; index += 1) {
+        cells.push(mxCell({ id: `e${index}`, style: 'edgeStyle=none;', edge: '1', parent: '1', source: 'a', target: `n${depth - 1}` }, EDGE_GEOMETRY));
+      }
+      await writeFiles(directory, {
+        'deep.drawio.svg': drawioSvg([graphModel(cells)], { width: 40, height: 20 }),
+        'deep.md': '![深い入れ子](deep.drawio.svg)\n'
+      });
+      /** 1回変換し、かかった時間（ミリ秒）を返す。 */
+      const timed = async (args) => {
+        const started = performance.now();
+        const result = await run(args, { cwd: directory });
+        assert.equal(result.code, 0, result.stderr);
+        return { elapsed: performance.now() - started, warnings: JSON.parse(result.stdout).results[0].warnings };
+      };
+      const pictures = await timed(['deep.md', '-o', 'pictures.xlsx', '--json']);
+      const shapes = await timed(['deep.md', '-o', 'shapes.xlsx', '--xlsx-drawio-shapes', '--json']);
+      assert.deepEqual(shapes.warnings, [], 'the diagram becomes shapes, not a picture');
+      assert.match(readZip(await readFile(path.join(directory, 'shapes.xlsx'))).get('xl/drawings/drawing1.xml').toString('utf8'), /name="draw\.io 1 Shape \d+"/);
+      assert.ok(shapes.elapsed < pictures.elapsed * 2.5,
+        `shapes ${Math.round(shapes.elapsed)} ms vs pictures ${Math.round(pictures.elapsed)} ms`);
+    });
+  });
+
+  /**
+   * 原点から遠い小さな図と、子が親より先に並ぶ深い入れ子（20000段）の図が、画像へ戻らずに図形になること。
+   * 回帰リスク: 図の座標をそのまま範囲の検査に使うと、遠い位置（x=150000）の図が画像に戻る。
+   * 頂点の位置を再帰で求めると、深い入れ子で呼び出しのスタックが溢れて画像に戻る。
+   */
+  test('--xlsx-drawio-shapes keeps diagrams far from the origin and deeply nested children as shapes', needsBrowser, async () => {
+    await withDirectory(async (directory) => {
+      const far = [
+        mxCell({ id: 'p', value: 'P', style: '', vertex: '1', parent: '1' }, box(150000, 200000, 80, 40)),
+        mxCell({ id: 'q', value: 'Q', style: '', vertex: '1', parent: '1' }, box(150200, 200000, 80, 40)),
+        mxCell({ id: 'pq', style: 'edgeStyle=none;', edge: '1', parent: '1', source: 'p', target: 'q' }, EDGE_GEOMETRY)
+      ];
+      const depth = 20000;
+      const nested = [];
+      // 子を親より先に並べる（読み込みの順では親の位置がまだ求まっていない）。
+      for (let index = depth - 1; index >= 0; index -= 1) {
+        nested.push(mxCell({ id: `n${index}`, value: index === depth - 1 ? 'DEEP' : '', style: '', vertex: '1', parent: index ? `n${index - 1}` : '1' }, box(0, 0, 40, 20)));
+      }
+      await writeFiles(directory, {
+        'far.drawio.svg': drawioSvg([graphModel(far)], { width: 281, height: 41 }),
+        'nested.drawio.svg': drawioSvg([graphModel(nested)], { width: 41, height: 21 }),
+        'far.md': '![遠い図](far.drawio.svg)\n\n![深い入れ子](nested.drawio.svg)\n'
+      });
+      const result = await run(['far.md', '-o', 'far.xlsx', '--xlsx-drawio-shapes', '--json'], { cwd: directory });
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout).results[0].warnings, [], 'both diagrams become shapes, not pictures');
+      const drawing = readZip(await readFile(path.join(directory, 'far.xlsx'))).get('xl/drawings/drawing1.xml').toString('utf8');
+      const figures = readFigures(readAnchors(drawing));
+      assert.deepEqual(figures.map((figure) => [figure.kind, figure.descr]), [['shapes', '遠い図'], ['shapes', '深い入れ子']]);
+      // 遠い図も画像の枠（シートの左端の列）に置かれ、PとQが200px離れて並び、コネクタはPの右とQの左に接続する。
+      const p = shapeWithText(figures[0].xml, 'P');
+      const q = shapeWithText(figures[0].xml, 'Q');
+      assert.ok(frameOf(p).x < 100 * 9525, `P is placed near the left of the sheet (${frameOf(p).x})`);
+      assert.equal(frameOf(q).x - frameOf(p).x, frameOf(p).cx / 80 * 200);
+      /** 図形のIDを読む。 */
+      const idOf = (shape) => /<xdr:cNvPr id="(\d+)"/.exec(shape)[1];
+      assert.match(figures[0].xml, new RegExp(`<a:stCxn id="${idOf(p)}" idx="3"/><a:endCxn id="${idOf(q)}" idx="1"/>`));
+      assert.match(figures[1].xml, /<a:t>DEEP<\/a:t>/);
     });
   });
 });

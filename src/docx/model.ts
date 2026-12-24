@@ -199,6 +199,11 @@ export interface DocxImage {
     height: number;
     /** 代替テキスト。 */
     alt: string;
+    /**
+     * SVG画像のdata URL（`data:image/svg+xml`）。抽出の指定`svgSources`がtrueのときだけ持つ。
+     * XLSX出力がdraw.ioの図を図形にするために使う（ローカルのSVGは描画前にdata URLへ埋め込まれている）。
+     */
+    svgSource?: string;
 }
 
 /**
@@ -211,6 +216,11 @@ export interface DocxExtractOptions {
      * Excelのセルは数式（OMML）を表示できないため、XLSX出力で指定する。画像にした数式は警告しない。
      */
     rasterMath?: boolean;
+    /**
+     * data URLで埋め込まれたSVG画像の原文を`DocxImage.svgSource`へ入れる（既定はfalse）。
+     * XLSX出力の`--xlsx-drawio-shapes`で指定する。画像はこれまでどおりスクリーンショットも撮り、図形にできない場合に使う。
+     */
+    svgSources?: boolean;
 }
 
 /** 抽出結果全体。 */

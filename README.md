@@ -91,11 +91,13 @@ EPUB from [examples/sample.md](examples/sample.md), shown in calibre:
 | `--html-no-embed-images` | Keep relative image paths in the HTML file. | On |
 | `--html-outline` | Add a heading outline sidebar to the HTML file. | Off |
 | `--html-linked` | Also convert linked Markdown and Textile documents. | Off |
+| `--xlsx-drawio-shapes` | Write draw.io diagrams as editable Excel shapes instead of pictures.<br>See [Excel grid sheet output](#excel-grid-sheet-output). | Off |
 | `-h, --help` | Show usage. | — |
 | `--version` | Show the package version. | — |
 
 Options that start with `--html-` apply only to HTML output.\
 Combining them with another `--format`, such as `pdf`, `docx`, or `xlsx`, is an error.\
+Likewise, `--xlsx-drawio-shapes` applies only to `--format xlsx`.\
 Command-line options take precedence over the configuration file.
 
 ## Multiple-document workflows
@@ -245,6 +247,7 @@ Images are PNG, JPEG, GIF, WebP, BMP, ICO, or AVIF. A file named `.svg` counts w
 Other files are not embedded, and a warning is written to stderr (exit code 0).
 
 In DOCX and XLSX, SVG, WebP, AVIF, and ICO images are rendered as PNGs.\
+The exception is a draw.io diagram in XLSX with `--xlsx-drawio-shapes`. See [Excel grid sheet output](#excel-grid-sheet-output).\
 In EPUB, BMP, ICO, and AVIF images are converted to PNGs.
 
 Directories are not restricted by default.\
@@ -274,6 +277,19 @@ It includes patterns that report warnings, so it fails with `--strict`.
   Cells are always text, so values such as `001` or `1/2` are kept as written.
 - Images, SVG, Mermaid diagrams, and all math are placed as pictures at their rendered size.\
   They go below the text of their paragraph, or inside their table cell.
+- With `--xlsx-drawio-shapes`, an SVG image that holds a draw.io diagram, such as a local `*.drawio.svg` file or a `data:` URL, becomes Excel shapes instead of a picture.\
+  The shapes and lines are placed on the sheet one by one, not grouped, so connectors stay attached without ungrouping.\
+  Remote SVG images stay pictures.\
+  Shapes, text, and lines stay editable, at the same place and size as the picture.\
+  Common shapes map to Excel shapes. Custom shapes from the diagram file, such as those converted from Mermaid, become freeforms.\
+  Straight lines become connectors. A connector end is attached to a rectangle or diamond when it meets the middle of a side.\
+  Bent and curved lines become freeforms. Automatic routes are approximated.\
+  HTML labels keep their text and line breaks, but not formatting inside the label.\
+  Shapes and arrowheads with no Excel equivalent become rectangles or plain line ends, with a warning.\
+  For example, the cardinality marks of ER diagrams are lost.\
+  Text and images inside custom shapes are omitted, with a warning.\
+  A diagram that cannot be read stays a picture, with a warning.\
+  For a file with several pages, the page that matches the SVG size is used.
 - A cell holds one hyperlink, so a line with links gets the first link of that line, and a table cell the first link in the cell.\
   Other links are dropped with a warning.\
   Table of contents entries link to the heading cells. Footnotes are listed at the end.

@@ -8,6 +8,7 @@
  * Wordがそのまま扱えない要素（Mermaid、SVG・WebP画像、リモート画像、OMMLへ変換できない数式）には
  * `data-mve-docx-raster`属性を付け、Node側が要素のスクリーンショットでPNG化する。DOMへの変更はこの属性と、
  * rasterMath指定時（XLSX）に独立数式の描画幅を式の幅へ縮める指定（style.display）だけに限る。
+ * svgSources指定時（XLSXの--xlsx-drawio-shapes）は、data URLのSVG画像の原文も画像の情報に入れる（DOMは変えない）。
  */
 import type {
     DocxBlock, DocxBorder, DocxImage, DocxInline, DocxListFormat, DocxModel, DocxNumbering, DocxParagraph, DocxRunStyle,
@@ -156,6 +157,8 @@ interface ExtractState {
     bodyFonts: string[];
     /** すべての数式を画像にする（DocxExtractOptions.rasterMath）。 */
     rasterMath: boolean;
+    /** SVG画像のdata URLを画像の情報へ入れる（DocxExtractOptions.svgSources）。 */
+    svgSources: boolean;
 }
 
 /** 現在の抽出状態。抽出は1回の同期処理で完了するため、関数引数で引き回さずに保持する。 */
@@ -189,7 +192,8 @@ export function extractDocxModel(options: DocxExtractOptions = {}): DocxModel {
         bodyFonts: parseFontFamilies(rootStyle.fontFamily),
         bodySize: parseFloat(rootStyle.fontSize) || 16,
         codeSize: codeFontSize(root),
-        rasterMath: options.rasterMath === true
+        rasterMath: options.rasterMath === true,
+        svgSources: options.svgSources === true
     };
     // 文書内リンクの飛び先になる見出しへ、先にブックマーク名を割り当てる。
     root.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]').forEach((heading, index) => {
@@ -896,7 +900,9 @@ function imageInline(image: HTMLImageElement): DocxInline {
     // Wordが直接表示できる形式だけをそのまま埋め込み、それ以外は描画結果を画像にする。
     // data URLの宣言と中身が食い違う場合に備え、そのまま埋め込む画像にもスクリーンショットの退避先を付ける。
     const dataUrl = /^data:image\/(?:png|jpeg|gif|bmp);base64,/i.test(source) ? source : undefined;
-    return rasterImage(image, alt, dataUrl);
+    // draw.ioの図を図形にする（XLSXの--xlsx-drawio-shapes）ため、SVGの原文も渡す。画像としての取得はこれまでどおり行う。
+    const svgSource = state.svgSources && /^data:image\/svg\+xml[;,]/i.test(source) ? source : undefined;
+    return rasterImage(image, alt, dataUrl, svgSource);
 }
 
 /**
@@ -904,10 +910,11 @@ function imageInline(image: HTMLImageElement): DocxInline {
  * @param element - 画像化する要素。`data-mve-docx-raster`属性を付ける。
  * @param alt - 代替テキスト。
  * @param dataUrl - そのまま埋め込める画像のdata URL。Node側で中身を確認できた場合はスクリーンショットを撮らない。
+ * @param svgSource - SVG画像のdata URL（抽出の指定svgSourcesのときだけ）。
  * 同じ要素の2回目以降は最初の画像を再利用し、寸法のない要素は代替テキスト（なければ空文字列）にする。
  * @returns 画像。
  */
-function rasterImage(element: Element, alt: string, dataUrl?: string): DocxInline {
+function rasterImage(element: Element, alt: string, dataUrl?: string, svgSource?: string): DocxInline {
     // 同じ要素（2回参照された脚注の中の図など）は、属性を上書きせず最初の画像を再利用する。
     const existing = state.rasterIndexes.get(element);
     if (existing !== undefined) return { type: 'image', id: existing };
@@ -916,7 +923,7 @@ function rasterImage(element: Element, alt: string, dataUrl?: string): DocxInlin
     if (rect.width < 1 || rect.height < 1) return { type: 'text', text: alt ? `[${alt}]` : '', style: {} };
     state.rasterCounter += 1;
     element.setAttribute('data-mve-docx-raster', String(state.rasterCounter));
-    state.images.push({ dataUrl, rasterId: state.rasterCounter, width: rect.width, height: rect.height, alt });
+    state.images.push({ dataUrl, rasterId: state.rasterCounter, width: rect.width, height: rect.height, alt, ...(svgSource ? { svgSource } : {}) });
     state.rasterIndexes.set(element, state.images.length - 1);
     return { type: 'image', id: state.images.length - 1 };
 }

@@ -14,7 +14,9 @@ import { PAPER_DIMENSIONS_MM } from '../pdf';
 import { escapeXml } from '../docx/mathml';
 import { appPropertiesXml, corePropertiesXml, type DocxMedia } from '../docx/ooxml';
 import { createZip, type ZipEntry } from '../docx/zip';
-import { MAX_COLUMN, MAX_ROW, ROW_HEIGHT_PT, sameFont, type XlsxBorderSide, type XlsxCell, type XlsxCellStyle, type XlsxFont, type XlsxRun, type XlsxSheetLayout } from './layout';
+import { COLUMN_WIDTH_PX, MAX_COLUMN, MAX_ROW, ROW_HEIGHT_PT, sameFont, type XlsxBorderSide, type XlsxCell, type XlsxCellStyle, type XlsxFont, type XlsxRun, type XlsxSheetLayout } from './layout';
+import type { DrawioDrawing } from './drawio';
+import { drawioAnchorsXml } from './drawioXml';
 
 /** XLSXパッケージの組み立てに必要な入力。 */
 export interface XlsxBuildInput {
@@ -22,6 +24,11 @@ export interface XlsxBuildInput {
     layout: XlsxSheetLayout;
     /** `DocxModel.images`と同じ添字の画像。取得できなかった画像はundefined（配置にも含まれない）。 */
     media: ReadonlyArray<DocxMedia | undefined>;
+    /**
+     * `DocxModel.images`と同じ添字の、図形にするdraw.ioの図（`--xlsx-drawio-shapes`の指定時だけ）。
+     * 図がある添字は画像の代わりに図の要素ごとの図形を置き、画像のパーツを作らない。省略・undefinedの添字は画像のまま。
+     */
+    diagrams?: ReadonlyArray<DrawioDrawing | undefined>;
     /** PDFと共有する正規化済みのページ設定。ヘッダー/フッターは置換・プレースホルダー展開済み。 */
     options: NormalizedPdfOptions;
     /** 本文のフォント。標準スタイルのフォントになり、Excelの列幅の単位（数字の幅）もこのフォントで決まる。 */
@@ -93,8 +100,8 @@ export function buildXlsx(input: XlsxBuildInput): Buffer {
     const drawingRels = new Relationships();
     const drawing = drawingXml(input, drawingRels);
     const { xml: sheet, lastRow, lastColumn } = worksheetXml(input, styles, sheetRels, sheetName, drawing ? sheetRels.add(REL.drawing, '../drawings/drawing1.xml') : undefined);
-    // 実際に置いた画像の形式だけを登録する（取得できても置かなかった画像のパーツは作らない）。
-    const placed = new Set(input.layout.images.map((image) => image.image));
+    // 実際に置いた画像の形式だけを登録する（取得できても置かなかった画像・図形にした図のパーツは作らない）。
+    const placed = new Set(input.layout.images.map((image) => image.image).filter((image) => !input.diagrams?.[image]));
     const extensions = [...new Set(input.media.flatMap((media, index) => media && placed.has(index) ? [media.extension] : []))].sort();
     const entries: ZipEntry[] = [
         { name: '[Content_Types].xml', data: contentTypesXml(extensions, Boolean(drawing)) },
@@ -463,15 +470,40 @@ function headerFooterText(value: string, align: PdfTextAlign, fontSize: number, 
 /**
  * 画像の描画パーツを作る。各画像は左上をセルに固定し（oneCellAnchor）、大きさは描画結果の寸法のまま置く。
  * セルの幅・高さが変わっても画像の大きさが変わらないようにするため。
+ * draw.ioの図（input.diagrams）は、同じ位置・大きさの枠に、要素ごとにセルへ固定した図形として置く（drawioXml.ts）。
  * @param input - 組み立ての入力。
  * @param rels - 描画パーツの関係（画像）の登録先。
- * @returns drawing1.xml。画像がなければundefined。
+ * @returns drawing1.xml。画像・図がなければundefined。
  */
 function drawingXml(input: XlsxBuildInput, rels: Relationships): string | undefined {
-    const placements = input.layout.images.filter((image) => input.media[image.image]);
+    const placements = input.layout.images.filter((image) => input.media[image.image] || input.diagrams?.[image.image]);
     if (!placements.length) return undefined;
     const imageIds = new Map<number, string>();
-    const anchors = placements.map((placement, index) => {
+    // 図形のIDは描画パーツ全体で一意にする。draw.ioの図は1つの図で多数のIDを使うため、画像と共通の連番にする。
+    let lastId = 1;
+    /** 次の図形のIDを返す。 */
+    const nextId = (): number => ++lastId;
+    const rowTop = rowTopPixels(input.layout);
+    const rowAt = rowAtPixels(rowTop);
+    let diagramCount = 0;
+    // 画像の名前（Picture N）は画像だけの連番にし、draw.ioの図があっても番号を飛ばさない。
+    let pictureCount = 0;
+    const anchors = placements.map((placement) => {
+        const diagram = input.diagrams?.[placement.image];
+        if (diagram) {
+            diagramCount += 1;
+            return drawioAnchorsXml(diagram, {
+                widthPx: placement.widthPx, heightPx: placement.heightPx,
+                sheetXPx: placement.column * COLUMN_WIDTH_PX + placement.columnOffsetPx,
+                sheetYPx: rowTop(placement.row) + placement.rowOffsetPx,
+                locate: (xPx, yPx) => {
+                    // 範囲外の番地を書くとExcelが開けないため、シートの最後の列・行で止める（その先はずれを大きくして位置を保つ）。
+                    const column = Math.min(MAX_COLUMN, Math.floor(xPx / COLUMN_WIDTH_PX));
+                    const row = rowAt(yPx);
+                    return { column, row, columnOffsetPx: xPx - column * COLUMN_WIDTH_PX, rowOffsetPx: yPx - rowTop(row) };
+                }
+            }, { nextId, baseFont: input.baseFont.name, name: `draw.io ${diagramCount}`, alt: placement.alt });
+        }
         const media = input.media[placement.image]!;
         let relationship = imageIds.get(placement.image);
         if (!relationship) {
@@ -480,11 +512,12 @@ function drawingXml(input: XlsxBuildInput, rels: Relationships): string | undefi
         }
         const width = placement.widthPx * EMU_PER_PIXEL;
         const height = placement.heightPx * EMU_PER_PIXEL;
-        const id = index + 1;
+        const shapeId = nextId();
+        const id = ++pictureCount;
         return '<xdr:oneCellAnchor>'
             + `<xdr:from><xdr:col>${placement.column}</xdr:col><xdr:colOff>${Math.round(placement.columnOffsetPx * EMU_PER_PIXEL)}</xdr:colOff><xdr:row>${placement.row}</xdr:row><xdr:rowOff>${Math.round(placement.rowOffsetPx * EMU_PER_PIXEL)}</xdr:rowOff></xdr:from>`
             + `<xdr:ext cx="${width}" cy="${height}"/>`
-            + `<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${id + 1}" name="Picture ${id}" descr="${escapeXml(placement.alt)}"/>`
+            + `<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${shapeId}" name="Picture ${id}" descr="${escapeXml(placement.alt)}"/>`
             + '<xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>'
             + `<xdr:blipFill><a:blip r:embed="${relationship}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>`
             + `<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>`
@@ -492,6 +525,38 @@ function drawingXml(input: XlsxBuildInput, rels: Relationships): string | undefi
     }).join('');
     return `${XML_HEADER}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"`
         + ` xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${REL_NS}">${anchors}</xdr:wsDr>`;
+}
+
+/**
+ * シート上の縦の位置（シートの上端からのCSSピクセル）を含む行を求める関数を作る。draw.ioの図の各要素を置くセルに使う。
+ * 行の上端（rowTop）は行の番号に対して増え続けるため、二分探索で求める（行の高さの指定の数をKとして、1回あたりO(K log 行数)）。
+ * @param rowTop - 行の上端の位置を求める関数（rowTopPixelsの結果）。
+ * @returns 位置（0以上）を受け取り、rowTop(row) <= 位置 < rowTop(row + 1) となる行（0始まり）を返す関数。
+ * 高さの指定がない行は標準の行の高さとして求める。Excelの最後の行（MAX_ROW）より下にはしない。
+ */
+function rowAtPixels(rowTop: (row: number) => number): (yPx: number) => number {
+    return (yPx) => {
+        let low = 0;
+        let high = 1;
+        // 探索の上限を、位置を含む行より下になるまで倍々に広げる。
+        while (high <= MAX_ROW && rowTop(high) <= yPx) high = Math.min(MAX_ROW + 1, high * 2);
+        while (high - low > 1) {
+            const middle = Math.floor((low + high) / 2);
+            if (rowTop(middle) <= yPx) low = middle;
+            else high = middle;
+        }
+        return low;
+    };
+}
+
+/**
+ * 行の上端の位置（シートの左上からのCSSピクセル）を求める関数を作る。draw.ioの図の各要素の位置（xfrmのoff）とセルに使う。
+ * @param layout - セル配置（既定と異なる行の高さを含む）。
+ * @returns 行番号（0始まり）から上端の位置を返す関数。
+ */
+function rowTopPixels(layout: XlsxSheetLayout): (row: number) => number {
+    const custom = [...layout.rowHeights].sort(([left], [right]) => left - right);
+    return (row) => custom.reduce((top, [index, height]) => index < row ? top + (height - ROW_HEIGHT_PT) * 4 / 3 : top, row * ROW_HEIGHT_PT * 4 / 3);
 }
 
 /**
