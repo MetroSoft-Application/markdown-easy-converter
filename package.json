@@ -1,6 +1,6 @@
 {
   "name": "@metrosoft/markdown-easy-converter",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "CLI for converting Markdown, Textile, and Marp documents to HTML, PDF, DOCX, EPUB, and XLSX",
   "keywords": [
     "markdown",
