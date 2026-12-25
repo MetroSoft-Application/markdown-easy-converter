@@ -207,19 +207,24 @@ function box(x, y, width, height) {
 const EDGE_GEOMETRY = '<mxGeometry relative="1" as="geometry"/>';
 
 /**
- * 描画パーツの最上位の配置（oneCellAnchor）を読む。
+ * 描画パーツの最上位の配置（画像のoneCellAnchor、draw.ioの図の要素のabsoluteAnchor）を読む。
  * @param {string} drawing - drawing1.xml。
- * @returns {Array<{column: number, columnOffset: number, row: number, cx: number, cy: number, kind: string, name: string, descr: string,
- *   diagram: number | undefined, xml: string}>} 配置。kindは最上位の要素の種類（pic・sp・cxnSp・grpSp）、diagramは名前（draw.io N ...）の図の番号。
+ * @returns {Array<{anchor: string, column: number | undefined, columnOffset: number | undefined, row: number | undefined,
+ *   x: number | undefined, y: number | undefined, cx: number, cy: number, kind: string, name: string, descr: string,
+ *   diagram: number | undefined, xml: string}>} 配置。anchorは配置の要素名、column・rowはoneCellAnchorのセル、x・yはabsoluteAnchorの位置（EMU）。
+ *   kindは最上位の要素の種類（pic・sp・cxnSp・grpSp）、diagramは名前（draw.io N ...）の図の番号。
  */
 function readAnchors(drawing) {
-  return [...drawing.matchAll(/<xdr:oneCellAnchor>(.*?)<\/xdr:oneCellAnchor>/gs)].map((match) => {
-    const xml = match[1];
+  return [...drawing.matchAll(/<xdr:(oneCellAnchor|absoluteAnchor)>(.*?)<\/xdr:\1>/gs)].map((match) => {
+    const xml = match[2];
     const first = /<xdr:cNvPr id="\d+" name="([^"]*)"(?: descr="([^"]*)")?/.exec(xml);
     const diagram = /^draw\.io (\d+) /.exec(first[1])?.[1];
+    /** 数値の属性・要素を読む。なければundefined。 */
+    const number = (pattern) => { const found = pattern.exec(xml); return found ? Number(found[1]) : undefined; };
     return {
-      column: Number(/<xdr:col>(\d+)<\/xdr:col>/.exec(xml)[1]), columnOffset: Number(/<xdr:colOff>(\d+)<\/xdr:colOff>/.exec(xml)[1]),
-      row: Number(/<xdr:row>(\d+)<\/xdr:row>/.exec(xml)[1]),
+      anchor: match[1],
+      column: number(/<xdr:col>(\d+)<\/xdr:col>/), columnOffset: number(/<xdr:colOff>(\d+)<\/xdr:colOff>/), row: number(/<xdr:row>(\d+)<\/xdr:row>/),
+      x: number(/<xdr:pos x="(-?\d+)"/), y: number(/<xdr:pos x="-?\d+" y="(-?\d+)"/),
       cx: Number(/<xdr:ext cx="(\d+)"/.exec(xml)[1]), cy: Number(/<xdr:ext cx="\d+" cy="(\d+)"/.exec(xml)[1]),
       kind: /<xdr:(pic|grpSp|sp|cxnSp)\b/.exec(xml)[1], name: first[1], descr: decode(first[2] ?? ''),
       diagram: diagram === undefined ? undefined : Number(diagram), xml
@@ -245,6 +250,15 @@ function readFigures(anchors) {
     }
   }
   return figures;
+}
+
+/**
+ * 図のXMLからコネクタ（cxnSp）のXMLを集める。
+ * @param {string} xml - 図のすべての配置のXML。
+ * @returns {string[]} cxnSp要素のXML。
+ */
+function connectorsOf(xml) {
+  return [...xml.matchAll(/<xdr:cxnSp\b.*?<\/xdr:cxnSp>/gs)].map((match) => match[0]);
 }
 
 /**
@@ -637,7 +651,7 @@ describe('xlsx', { concurrency }, () => {
    * shapes: 角丸四角形（調整値）・ひし形・楕円の標準図形、文字だけのセル（塗り・線なし）、色・文字色、HTMLのラベルの改行と要素の除去、
    *   コンテナの子の位置（親の位置からの相対）、非表示のセルを描かないこと、stencil を色ごとのフリーフォームのグループにすること、
    *   対応のない図形を四角形にして警告すること。
-   * edges: 図形の接続点どうしの直線はコネクタで、接続先の図形のID・接続点の番号を参照すること。直交の辺は折れ線のフリーフォーム、
+   * edges: 図形の接続点どうしの直線はコネクタで、接続先の図形のID・接続点の番号を参照すること。直交の辺は接続付きの折れ線コネクタ、
    *   破線・矢印（Excelにない矢印は省いて警告）、辺のラベルの文字枠、折りたたまれた子への辺を表示される祖先へつなぐこと。
    * range: スキーマの範囲を超える余白・回転・線の太さ、プロトタイプの名前のdirectionでも、図を画像へ戻さず範囲内の値で書くこと。
    * pages: 圧縮されたページを展開し、複数ページではSVGの寸法に合うページを選ぶこと。
@@ -654,7 +668,7 @@ describe('xlsx', { concurrency }, () => {
         mxCell({ id: 'start', value: '開始', style: 'rounded=1;whiteSpace=wrap;html=1;fillColor=#e8f5e9;strokeColor=#2e7d32;fontColor=#1b5e20;', vertex: '1', parent: '1' }, box(0, 0, 100, 40)),
         mxCell({ id: 'check', value: '<b>判定</b><br>する?', style: 'rhombus;whiteSpace=wrap;html=1;', vertex: '1', parent: '1' }, box(200, -20, 120, 80)),
         mxCell({ id: 'yes', value: 'はい', style: 'edgeStyle=none;html=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;', edge: '1', parent: '1', source: 'start', target: 'check' }, EDGE_GEOMETRY),
-        mxCell({ id: 'end', value: '終了', style: 'ellipse;whiteSpace=wrap;html=1;', vertex: '1', parent: '1' }, box(400, 120, 120, 60)),
+        mxCell({ id: 'end', value: '終了', style: 'ellipse;whiteSpace=wrap;html=1;', vertex: '1', parent: '1' }, box(400, 60, 120, 60)),
         mxCell({ id: 'route', value: '', style: 'edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;startArrow=oval;endArrow=ERmany;', edge: '1', parent: '1', source: 'check', target: 'end' }, EDGE_GEOMETRY),
         mxCell({ id: 'note', value: '注記', style: 'text;html=1;', vertex: '1', parent: '1' }, box(0, 100, 80, 20)),
         mxCell({ id: 'stencil', value: '', style: `shape=stencil(${stencil});fillColor=#ff0000;`, vertex: '1', parent: '1' }, box(0, 140, 60, 40)),
@@ -680,7 +694,8 @@ describe('xlsx', { concurrency }, () => {
       // スキーマの範囲を超える値: 巨大な余白はint32へ、巨大な回転は0〜360度へ丸め、太すぎる線は上限へ丸める（画像へ戻さない）。
       // directionがプロトタイプの名前なら既定の向き（east）として扱う。太い線（幅500px）は外接枠を線幅の半分だけ広げる。
       const range = graphModel([
-        mxCell({ id: 'pad', value: '余白', style: 'spacing=400000;', vertex: '1', parent: '1' }, box(100, 100, 40, 20)),
+        // 回転した図形の文字は別の文字枠に分けないため、巨大な余白がそのまま余白（int32へ丸める）になる。
+        mxCell({ id: 'pad', value: '余白', style: 'spacing=400000;rotation=10;', vertex: '1', parent: '1' }, box(100, 100, 40, 20)),
         mxCell({ id: 'spin', value: '', style: `shape=stencil(${stencil});rotation=100000000;`, vertex: '1', parent: '1' }, box(160, 100, 30, 20)),
         mxCell({ id: 'dir', value: '向き', style: 'triangle;direction=constructor;', vertex: '1', parent: '1' }, box(220, 100, 40, 30)),
         mxCell({ id: 'thick', value: '太線', style: 'strokeWidth=500;', vertex: '1', parent: '1' }, box(300, 300, 40, 20)),
@@ -779,26 +794,33 @@ describe('xlsx', { concurrency }, () => {
       assert.ok(!/type="function/.test(drawing), 'prototype names are not written as arrowheads');
       const ids = [...drawing.matchAll(/<xdr:cNvPr id="(\d+)"/g)].map((match) => match[1]);
       assert.equal(new Set(ids).size, ids.length, 'shape ids are unique in the drawing');
-      // 配置のセル（列・列内のずれ）と、要素のxfrmに書くシート上の横の位置が一致する（列の幅は一定の24px）。
+      // 図の要素は列の幅に左右されない絶対位置（absoluteAnchor）で、配置の位置・大きさは要素のxfrmと同じ（負の位置は0）。
       for (const anchor of anchors.filter((item) => item.kind !== 'pic')) {
-        assert.ok(Math.abs(anchor.column * 24 * 9525 + anchor.columnOffset - Math.max(0, frameOf(anchor.xml).x)) <= 1, `cell of ${anchor.name}`);
+        assert.equal(anchor.anchor, 'absoluteAnchor', `anchor of ${anchor.name}`);
+        assert.deepEqual([anchor.x, anchor.y], [Math.max(0, frameOf(anchor.xml).x), Math.max(0, frameOf(anchor.xml).y)], `position of ${anchor.name}`);
         assert.deepEqual([anchor.cx, anchor.cy], [frameOf(anchor.xml).cx, frameOf(anchor.xml).cy], `size of ${anchor.name}`);
       }
 
-      // 指定なしの出力の画像の枠の中に、図の要素が収まる（横は画像の左端から右端まで、縦は画像の行から次の画像の行の前まで）。
+      // 指定なしの出力の画像の枠の中に、図の要素が収まる（横は画像の左端から右端まで。列の幅24pxでの見積もり）。
+      // 縦は、図ごとの要素の範囲が前の図の範囲より下にある（図どうしが重ならない）ことを確かめる。
       const before = readAnchors(readZip(await readFile(path.join(directory, 'pictures.xlsx'))).get('xl/drawings/drawing1.xml').toString('utf8'));
       assert.deepEqual(before.map((anchor) => anchor.kind), ['pic', 'pic', 'pic', 'pic', 'pic', 'pic', 'pic', 'pic', 'pic']);
+      let previousBottom = -Infinity;
       for (const [index, figure] of figures.entries()) {
         const picture = before[index];
-        const left = picture.column * 24 * 9525 + picture.columnOffset;
-        // 画像のxfrmのoffは0のため、枠の検査は図形にした図の要素だけに行う。
-        for (const anchor of figure.kind === 'shapes' ? figure.anchors : []) {
-          const frame = frameOf(anchor.xml);
-          assert.ok(frame.x >= left - 9525 && frame.x + frame.cx <= left + picture.cx + 9525, `figure ${index} ${anchor.name} x`);
-          assert.ok(anchor.row >= picture.row && (!before[index + 1] || anchor.row < before[index + 1].row), `figure ${index} ${anchor.name} row`);
+        if (figure.kind === 'pic') {
+          assert.deepEqual([figure.anchors[0].column, figure.anchors[0].row, figure.anchors[0].cx, figure.anchors[0].cy],
+            [picture.column, picture.row, picture.cx, picture.cy], `picture ${index}`);
+          continue;
         }
-        if (figure.kind === 'pic') assert.deepEqual([figure.anchors[0].column, figure.anchors[0].row, figure.anchors[0].cx, figure.anchors[0].cy],
-          [picture.column, picture.row, picture.cx, picture.cy], `picture ${index}`);
+        const left = picture.column * 24 * 9525 + picture.columnOffset;
+        const frames = figure.anchors.map((anchor) => frameOf(anchor.xml));
+        for (const [position, frame] of frames.entries()) {
+          assert.ok(frame.x >= left - 9525 && frame.x + frame.cx <= left + picture.cx + 9525, `figure ${index} ${figure.anchors[position].name} x`);
+        }
+        const top = Math.min(...frames.map((frame) => frame.y));
+        assert.ok(top >= previousBottom - 9525, `figure ${index} is below the previous figure`);
+        previousBottom = Math.max(...frames.map((frame) => frame.y + frame.cy));
       }
 
       const group = figures[0].xml;
@@ -879,11 +901,15 @@ describe('xlsx', { concurrency }, () => {
       }
       assert.match(connector, /prst="straightConnector1".*<a:tailEnd type="triangle" w="med" len="med"\/>/s);
       assert.match(shapeWithText(group, 'はい'), /txBox="1"/);
-      // 直交の辺は折れ線のフリーフォーム（3区間）で、破線、始点は丸、Excelにない終点の矢印は省く。
-      const route = /<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="\d+" name="draw\.io 1 Freeform \d+"\/>.*?<\/xdr:sp>/s.exec(group)?.[0];
-      assert.ok(route, 'the orthogonal edge is a freeform');
-      assert.equal([...route.matchAll(/<a:lnTo>/g)].length, 3);
-      assert.match(route, /<a:path w="\d+" h="\d+" fill="none">/);
+      // 直交の辺（判定の右（320, 20）→ 横 → 縦 → 横 → 終了の左（400, 90））は、横に長い枠のZ字で始点がひし形に接続できるため、
+      // 接続付きのZ字の折れ線コネクタ（中央の区間は50%、回転・反転なし）。楕円は接続点を付けない図形のため終点は接続しない。
+      // 破線、始点は丸、Excelにない終点の矢印は省く。
+      const route = connectorsOf(group).find((xml) => xml.includes('prst="bentConnector3"'));
+      assert.ok(route, 'the orthogonal edge is a bent connector');
+      near(route, { x: 320, y: 20, width: 80, height: 70 }, 'route');
+      assert.match(route, new RegExp(`<a:stCxn id="${idOf(check)}" idx="3"/></xdr:cNvCxnSpPr>`));
+      assert.match(route, /<a:xfrm><a:off/);
+      assert.match(route, /<a:gd name="adj1" fmla="val 50000"\/>/);
       assert.match(route, /<a:prstDash val="dash"\/><a:headEnd type="oval" w="med" len="med"\/><\/a:ln>/);
       assert.ok(!/tailEnd/.test(route), 'the unsupported arrowhead is omitted');
 
@@ -951,6 +977,142 @@ describe('xlsx', { concurrency }, () => {
       assert.match(readZip(await readFile(path.join(directory, 'shapes.xlsx'))).get('xl/drawings/drawing1.xml').toString('utf8'), /name="draw\.io 1 Shape \d+"/);
       assert.ok(shapes.elapsed < pictures.elapsed * 2.5,
         `shapes ${Math.round(shapes.elapsed)} ms vs pictures ${Math.round(pictures.elapsed)} ms`);
+    });
+  });
+
+  /**
+   * 接続の範囲と、見た目を元の図に合わせる変換。
+   * - 両端が図形につながり、横に長い枠で両端が横向きに出入りするS字の曲線は、反転を伴うExcelのコネクタにして両端を接続する。
+   *   コネクタの始点・終点（反転の前の枠の左上・右下を写した点）が経路の始点・終点に一致する。
+   * - 縦向きに出入りするZ字の折れ線と、L字の折れ線はコネクタにせず、接続のないフリーフォームにする。LibreOffice Calcは
+   *   コネクタの形に従わず枠の縦横比から出入りの向きを決めて描き、回転も無視するため、これらはCalcで崩れる。
+   *   中央の縦の区間が枠の中央からずれたZ字も、Calcがadj1を読まず中央に描くため、コネクタにしない。
+   *   どのコネクタも回転（rot）を持たない。
+   * - 線の端は、接続点（四角形の辺の中点）から1.5px以内のときだけ接続する。縦長の図形の右辺の上寄りから出る端、図形の輪郭の
+   *   4px外から出る端（ガントの目盛りの線）は、Excelで図形を動かすと接続点へ引き直されて形が変わるため、接続しない。
+   *   接続点から1pxずれた端は接続する。
+   * - 点線の間隔（dashPattern、fixDash=1は線の太さによらない長さ）はcustDashの比、白抜きの矢印は塗りつぶしにして警告する。
+   * - HTMLのラベルの一部の太字・文字色は、ランごとの書式になる。
+   * - 余白が図形より大きい文字（凡例の色見本）は、draw.ioと同じく文字の領域の中心に置いた別の文字枠になる。
+   * - 辺の子の大きさのある頂点（番号の印）は、辺の経路に沿った位置に図形として描く。
+   * 回帰リスク: 接続の割合の低下、反転の取り違えによる線の位置ずれ、Calcで崩れるコネクタ（縦長・L字・回転・中央からずれたZ字）を
+   * 書くこと、接続点から離れた端の接続（動かすと線が接続点へ集まる）、接続点の取り違え、
+   * 点線・白抜き・太字・色の消失、凡例の重なり、番号の印の欠落。
+   */
+  test('--xlsx-drawio-shapes connects simple routes and keeps dashes, label formats, detached labels, and edge ornaments', needsBrowser, async () => {
+    await withDirectory(async (directory) => {
+      /** 経由点を持つ辺のmxGeometry。 */
+      const via = (...points) => `<mxGeometry relative="1" as="geometry"><Array as="points">${points.map(([x, y]) => `<mxPoint x="${x}" y="${y}"/>`).join('')}</Array></mxGeometry>`;
+      const cells = [
+        mxCell({ id: 'a', value: '上', style: '', vertex: '1', parent: '1' }, box(0, 0, 80, 40)),
+        mxCell({ id: 'b', value: '下', style: '', vertex: '1', parent: '1' }, box(320, 200, 80, 40)),
+        // 上の下端の中央（40, 40）から縦 → 横 → 縦で下の上端の中央（360, 200）へ（縦向きに出入りする）。点線（線3px・間隔4px、fixDash）。
+        mxCell({ id: 'bent', style: 'edgeStyle=none;html=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;dashed=1;fixDash=1;dashPattern=3 4;strokeWidth=2;', edge: '1', parent: '1', source: 'a', target: 'b' },
+          via([40, 120], [360, 120])),
+        // 上の右端の中央（80, 20）から横 → 縦で下の上端の中央（360, 200）へのL字の折れ線。
+        mxCell({ id: 'ell', style: 'edgeStyle=none;html=1;exitX=1;exitY=0.5;entryX=0.5;entryY=0;', edge: '1', parent: '1', source: 'a', target: 'b' },
+          via([360, 20])),
+        // 下の左端の中央（320, 220）から左上へ、上の右端の中央（80, 20）への横に長い枠のS字の曲線。白抜きの三角の矢印。
+        mxCell({ id: 'curve', style: 'edgeStyle=none;curved=1;html=1;exitX=0;exitY=0.5;entryX=1;entryY=0.5;endArrow=block;endFill=0;', edge: '1', parent: '1', source: 'b', target: 'a' },
+          via([200, 220], [200, 20])),
+        // 辺の子の番号の印（16×16の黒丸、辺の始点（x=-1）から offset (-8, 4) の位置）と、その中の文字。
+        mxCell({ id: 'mark', value: '', style: 'ellipse;fillColor=#000000;strokeColor=none;', vertex: '1', connectable: '0', parent: 'bent' },
+          '<mxGeometry x="-1" relative="1" width="16" height="16" as="geometry"><mxPoint x="-8" y="4" as="offset"/></mxGeometry>'),
+        mxCell({ id: 'markText', value: '1', style: 'text;html=1;fontColor=#ffffff;spacing=0;', vertex: '1', connectable: '0', parent: 'mark' }, box(0, 0, 16, 16)),
+        // 縦長（40×200）の図形の右辺の上寄り（exitY=0.05、(540, 10)）から、右の図形の左端の中央（640, 10）への直線。
+        // 始点は接続点（右辺の中点 (540, 100)）から90px離れているため接続せず、終点だけを接続点1につなぐ。
+        mxCell({ id: 'tall', value: '縦長', style: '', vertex: '1', parent: '1' }, box(500, 0, 40, 200)),
+        mxCell({ id: 'peer', value: '相手', style: '', vertex: '1', parent: '1' }, box(640, -10, 80, 40)),
+        mxCell({ id: 'tallEdge', style: 'edgeStyle=none;html=1;exitX=1;exitY=0.05;entryX=0;entryY=0.5;', edge: '1', parent: '1', source: 'tall', target: 'peer' }, EDGE_GEOMETRY),
+        // 帯（660, 120, 100×40）の上辺の4px外・左寄り（exitX=0.25、exitY=-0.1、(685, 116)）から相手の下端の中央（680, 30）への
+        // 目盛りの線。始点は接続点（上辺の中点 (710, 120)）から約25px離れているため接続しない。
+        mxCell({ id: 'bar', value: '帯', style: '', vertex: '1', parent: '1' }, box(660, 120, 100, 40)),
+        mxCell({ id: 'tick', style: 'edgeStyle=none;html=1;exitX=0.25;exitY=-0.1;entryX=0.5;entryY=1;endArrow=none;', edge: '1', parent: '1', source: 'bar', target: 'peer' }, EDGE_GEOMETRY),
+        // 帯の上辺の中点から1px右（exitX=0.51、(711, 120)）から相手の右端の中央（720, 10）への直線。丸めの誤差の範囲として接続する。
+        mxCell({ id: 'nearSite', style: 'edgeStyle=none;html=1;exitX=0.51;exitY=0;entryX=1;entryY=0.5;', edge: '1', parent: '1', source: 'bar', target: 'peer' }, EDGE_GEOMETRY),
+        // 中央の縦の区間が始点寄り（(600 - 580) / 120 ≒ 17%）の横に長いZ字。Calcはadj1を読まず中央に描くため、コネクタにしない。
+        mxCell({ id: 'p1', value: 'P1', style: '', vertex: '1', parent: '1' }, box(500, 260, 80, 40)),
+        mxCell({ id: 'p2', value: 'P2', style: '', vertex: '1', parent: '1' }, box(700, 320, 80, 40)),
+        mxCell({ id: 'offCenter', style: 'edgeStyle=none;html=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;', edge: '1', parent: '1', source: 'p1', target: 'p2' },
+          via([600, 280], [600, 340])),
+        // 一部だけ太字・色付きのラベル。
+        mxCell({ id: 'runs', value: '<b>名前</b> <font color="#6e6e6e">120</font>', style: 'text;html=1;', vertex: '1', parent: '1' }, box(0, 300, 120, 20)),
+        // 凡例: 12×12の色見本に、左の余白60pxで右へずらした文字（文字の領域の幅は負）。
+        mxCell({ id: 'legend', value: '凡例', style: 'html=1;fillColor=#f58518;strokeColor=none;spacing=0;spacingLeft=60;align=center;', vertex: '1', parent: '1' }, box(0, 340, 12, 12))
+      ];
+      await writeFiles(directory, {
+        'routes.drawio.svg': drawioSvg([graphModel(cells)], { x: -1, y: -11, width: 790, height: 380 }),
+        'routes.md': '![経路](routes.drawio.svg)\n'
+      });
+      const result = await run(['routes.md', '-o', 'routes.xlsx', '--xlsx-drawio-shapes', '--json'], { cwd: directory });
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout).results[0].warnings, ['A draw.io diagram has hollow arrowheads that Excel draws filled: block: 経路']);
+      const parts = readZip(await readFile(path.join(directory, 'routes.xlsx')));
+      await assertWellFormed(parts);
+      const xml = readFigures(readAnchors(parts.get('xl/drawings/drawing1.xml').toString('utf8')))[0].xml;
+      const top = shapeWithText(xml, '上');
+      const bottom = shapeWithText(xml, '下');
+      const origin = frameOf(top);
+      const scale = origin.cx / (80 * 9525);
+      /** モデル座標の点を、シート上の位置（EMU）にする。 */
+      const sheet = ([x, y]) => [origin.x + x * scale * 9525, origin.y + y * scale * 9525];
+      /** コネクタの始点・終点（反転の前の枠の左上・右下を、反転した点、EMU）。コネクタは回転しない（別に確かめる）。 */
+      const ends = (connector) => {
+        const frame = frameOf(connector);
+        const flipH = /<a:xfrm\b[^>]*flipH="1"/.test(connector);
+        const flipV = /<a:xfrm\b[^>]*flipV="1"/.test(connector);
+        return [[0, 0], [frame.cx, frame.cy]].map(([x, y]) => [frame.x + (flipH ? frame.cx - x : x), frame.y + (flipV ? frame.cy - y : y)]);
+      };
+      /** 2点が2EMU（丸めの誤差）以内で一致することを確かめる。 */
+      const same = (actual, expected, label) => assert.ok(Math.hypot(actual[0] - expected[0], actual[1] - expected[1]) <= 2, `${label} ${actual} vs ${expected}`);
+      /** 図形のIDを読む。 */
+      const idOf = (shape) => /<xdr:cNvPr id="(\d+)"/.exec(shape)[1];
+      const curve = connectorsOf(xml).find((item) => item.includes('prst="curvedConnector3"'));
+      assert.ok(curve, 'the curved route is a connector');
+      // コネクタは、S字の曲線と3本の直線（縦長の図形から・目盛りの線・接続点の近くから）だけ。縦向きのZ字・L字・中央からずれた
+      // Z字はコネクタにしない。
+      assert.equal(connectorsOf(xml).length, 4, 'the vertical Z route, the L route, and the off-center Z route are not connectors');
+      const peerId = idOf(shapeWithText(xml, '相手'));
+      const barId = idOf(shapeWithText(xml, '帯'));
+      /** 終点が相手の指定の接続点につながる直線のコネクタ。 */
+      const straightTo = (site) => connectorsOf(xml).find((item) => item.includes('prst="straightConnector1"') && item.includes(`<a:endCxn id="${peerId}" idx="${site}"/>`));
+      const tallEdge = straightTo(1);
+      assert.ok(tallEdge && !tallEdge.includes('<a:stCxn'), 'the end far from the sites of a tall shape is not connected');
+      assert.ok(!xml.includes(`<a:stCxn id="${idOf(shapeWithText(xml, '縦長'))}"`), 'nothing starts from a site of the tall shape');
+      const tick = straightTo(2);
+      assert.ok(tick && !tick.includes('<a:stCxn'), 'the end outside the outline of the bar is not connected');
+      assert.match(straightTo(3) ?? '', new RegExp(`<a:stCxn id="${barId}" idx="0"/><a:endCxn id="${peerId}" idx="3"/>`),
+        'the end 1px from the top site of the bar connects to it');
+      assert.equal(xml.split(`<a:stCxn id="${barId}"`).length - 1, 1, 'only the end near a site connects to the bar');
+      for (const name of ['P1', 'P2']) {
+        assert.ok(!xml.includes(`Cxn id="${idOf(shapeWithText(xml, name))}"`), `nothing connects to ${name}`);
+      }
+      assert.ok(connectorsOf(xml).every((item) => !/<a:xfrm\b[^>]*\brot=/.test(item)), 'no connector is rotated');
+      // 縦に出るZ字: 接続のないフリーフォーム（custGeom）。点線は線3px・間隔4pxを線の太さ2pxで割った比（150%・200%）。
+      const bent = [...xml.matchAll(/<xdr:sp\b.*?<\/xdr:sp>/gs)].map((match) => match[0])
+        .find((item) => item.includes('<a:custGeom>') && item.includes('<a:custDash>'));
+      assert.ok(bent && !bent.includes('Cxn id='), 'the vertical route is a freeform without connections');
+      assert.match(bent, /<a:custDash><a:ds d="150000" sp="200000"\/><\/a:custDash>/);
+      // 左上へ向かうS字の曲線: 下の左（接続点1）から上の右（接続点3）へ。白抜きの指定でも塗りつぶしの三角。
+      assert.match(curve, new RegExp(`<a:stCxn id="${idOf(bottom)}" idx="1"/><a:endCxn id="${idOf(top)}" idx="3"/>`));
+      const [curveStart, curveEnd] = ends(curve);
+      same(curveStart, sheet([320, 220]), 'curve start');
+      same(curveEnd, sheet([80, 20]), 'curve end');
+      assert.match(curve, /<a:tailEnd type="triangle"/);
+      // ランごとの書式: 「名前」は太字、「120」は灰色。
+      const runs = shapeWithText(xml, '名前');
+      assert.match(runs, /<a:r><a:rPr sz="\d+" b="1"><a:solidFill><a:srgbClr val="000000"\/>.*?<a:t>名前<\/a:t><\/a:r>/s);
+      assert.match(runs, /<a:r><a:rPr sz="\d+"><a:solidFill><a:srgbClr val="6E6E6E"\/>.*?<a:t>120<\/a:t><\/a:r>/s);
+      // 凡例: 色見本は文字を持たず、文字は領域の中心（x = (60 + 12) / 2 = 36）を中心にした別の文字枠。
+      const swatch = [...xml.matchAll(/<xdr:sp\b.*?<\/xdr:sp>/gs)].map((match) => match[0]).find((item) => item.includes('F58518'));
+      assert.ok(swatch && !swatch.includes('<a:t>'), 'the swatch has no text');
+      const legend = frameOf(shapeWithText(xml, '凡例'));
+      assert.ok(Math.abs((legend.x + legend.cx / 2 - origin.x) / scale / 9525 - 36) < 0.01, 'the legend text is centered on the text area');
+      // 番号の印: 辺の始点（40, 40）+ offset (-8, 4) を左上にした16×16の黒丸と、その中の文字「1」。
+      const mark = [...xml.matchAll(/<xdr:sp\b.*?<\/xdr:sp>/gs)].map((match) => match[0]).find((item) => item.includes('prst="ellipse"'));
+      assert.ok(mark, 'the edge ornament is drawn');
+      same([frameOf(mark).x, frameOf(mark).y], sheet([32, 44]), 'mark');
+      same([frameOf(shapeWithText(xml, '1')).x, frameOf(shapeWithText(xml, '1')).y], sheet([32, 44]), 'mark text');
     });
   });
 

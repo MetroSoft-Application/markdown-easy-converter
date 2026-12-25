@@ -45,12 +45,34 @@ export interface DrawioPaint {
     strokeWidth: number;
     /** 破線。 */
     dashed: boolean;
+    /**
+     * 破線の線と間隔の長さ（線の太さに対する倍率、線・間隔・線・間隔…の順で偶数個）。スタイルのdashPatternから求める。
+     * undefinedなら既定の破線（Excelのdash）。
+     */
+    dash?: number[];
+}
+
+/** HTMLのラベルの、書式が同じ文字の並び（ラン）。省略した書式はラベル全体の書式（DrawioText）に従う。 */
+export interface DrawioRun {
+    /** 文字（実体参照を戻した後の文字列）。 */
+    text: string;
+    /** 太字の要素（b・strong、font-weightがboldまたは600以上のspan）の中か。 */
+    bold?: boolean;
+    /** 斜体の要素（i・em）の中か。 */
+    italic?: boolean;
+    /** 文字色の要素（fontのcolor、spanのcolor）の色（`RRGGBB`）。 */
+    color?: string;
 }
 
 /** 図形の文字。 */
 export interface DrawioText {
-    /** 段落（改行で分けた行）。 */
+    /** 段落（改行で分けた行）。文字の大きさの見積もりと、runsがない場合の書き出しに使う。 */
     lines: string[];
+    /**
+     * 行ごとのラン（linesと同じ行数で、各行のランの文字をつなぐとlinesの行になる）。HTMLのラベルの一部にだけ太字・斜体・色がある場合に持つ。
+     * どのランにも書式がなければundefined（行の文字列をラベル全体の書式で書く）。
+     */
+    runs?: DrawioRun[][];
     /** 文字サイズ（モデル座標のピクセル）。 */
     fontSize: number;
     /** フォント名。undefinedは本文のフォント（draw.ioの既定のHelveticaや総称名を含む）。 */
@@ -150,10 +172,37 @@ export interface DrawioLine {
     startArrow?: DrawioArrow;
     /** 終点の矢印。undefinedなら矢印なし。 */
     endArrow?: DrawioArrow;
-    /** 始点の接続。直線で、始点が接続先の図形の接続点にある場合だけ。 */
+    /**
+     * 始点の接続。始点が接続先の図形（回転していない四角形・角丸四角形・ひし形）の接続点（四角形の辺の中点、ひし形の頂点）から
+     * SITE_TOLERANCE以内にあり、線が直線か、connector（Excelのコネクタの形）を持つ場合だけ。
+     * connectorを持つ線は、左右の接続点（1・3）の場合だけ（両端が横向きに出入りするため）。
+     */
     start?: DrawioConnection;
-    /** 終点の接続。 */
+    /** 終点の接続。条件は始点と同じ。 */
     end?: DrawioConnection;
+    /**
+     * 3点以上の経路を、接続できるExcelのコネクタ（Z字の折れ線・S字の曲線）で書く場合の形。経路が横に長い枠のZ字・単調なS字で
+     * 両端が横向きに出入りし、少なくとも一方の端が接続できる場合だけ持つ（connectorOfを参照）。ない場合、3点以上の経路は
+     * 接続のないフリーフォームになる。
+     */
+    connector?: DrawioConnectorShape;
+}
+
+/** 3点以上の経路を表すExcelのコネクタの形（DrawingMLの標準図形のコネクタ）。 */
+export interface DrawioConnectorShape {
+    /**
+     * 標準図形の名前。bentConnector3（Z字の折れ線）・curvedConnector3（S字の曲線）。反転の前は、枠の左上から右向きに出て
+     * 右下に右向きで着く。回転とL字の標準図形は使わない（LibreOffice Calcが形どおりに描かないため。connectorOfを参照）。
+     */
+    preset: 'bentConnector3' | 'curvedConnector3';
+    /** 左右の反転。 */
+    flipH: boolean;
+    /** 上下の反転。 */
+    flipV: boolean;
+    /** 枠（モデル座標）。 */
+    box: DrawioRect;
+    /** 中央の区間の位置（adj1、始点から終点までの横の割合×100000）。曲線は50000、折れ線は50000に近い値（MIDDLE_TOLERANCEの範囲）。 */
+    adjust: number;
 }
 
 /** 1つのセルを構成する複数の図形のまとまり（stencilの色ごとの輪郭など）。Excelではこのまとまりだけを小さなグループにする。 */
@@ -292,6 +341,20 @@ const ARROWS: Record<string, DrawioArrow['type']> = {
 /** 総称名・draw.ioの既定のフォント。本文のフォントで置き換える。 */
 const DEFAULT_FONTS = new Set(['helvetica', 'sans-serif', 'serif', 'monospace', 'system-ui', 'arial, helvetica']);
 
+/**
+ * 辺の端点を図形に接続するとみなす、端点と接続点（四角形の辺の中点・ひし形の頂点）との距離の上限（モデル座標のピクセル）。
+ * Excelは接続した図形を動かすと線の端を接続点へ引き直すため、接続点から離れた端点を接続すると、動かしたときに線が
+ * 接続点へ寄って形が変わる（ガントの目盛りの線が帯の中央に集まるなど）。丸めの誤差だけを許す小さな値にする。
+ */
+const SITE_TOLERANCE = 1.5;
+
+/**
+ * Z字の折れ線をコネクタにするときの、中央の縦の区間の位置の許容差（始点から終点までの横の割合、0.5からのずれ）。
+ * LibreOffice Calcはコネクタの中央の区間の位置（adj1）を読まずに枠の中央へ描くため、中央からこれを超えてずれる経路は
+ * コネクタにしない。draw.ioの自動の経路は中央を通ることが多く、丸めの誤差だけを許す小さな値にする。
+ */
+const MIDDLE_TOLERANCE = 0.005;
+
 /** ページを特定できるとみなす、SVGの寸法と図の範囲の差の上限（比率）。 */
 const PAGE_MATCH_TOLERANCE = 0.2;
 
@@ -326,6 +389,8 @@ interface ConversionNotes {
     arrows: Set<string>;
     /** stencilの中の、描けない要素の名前。 */
     stencilElements: Set<string>;
+    /** 塗りなし（startFill・endFill=0）の指定を、Excelに白抜きがないため塗りつぶしで描いた矢印の名前。 */
+    hollowArrows: Set<string>;
 }
 
 /**
@@ -340,7 +405,7 @@ export function convertDrawioSvg(svg: string, warnings: string[]): DrawioDrawing
     const source = readDrawioSource(svg, budget);
     if (!source) return undefined;
     const candidates = source.pages.map((page) => {
-        const notes: ConversionNotes = { shapes: new Set(), arrows: new Set(), stencilElements: new Set() };
+        const notes: ConversionNotes = { shapes: new Set(), arrows: new Set(), stencilElements: new Set(), hollowArrows: new Set() };
         return { drawing: convertPage(page, notes, budget), notes };
     }).filter((candidate) => candidate.drawing.items.length);
     if (!candidates.length) throw new Error('the diagram has no shapes');
@@ -352,6 +417,7 @@ export function convertDrawioSvg(svg: string, warnings: string[]): DrawioDrawing
     validateDrawing(drawing);
     if (notes.shapes.size) warnings.push(`A draw.io diagram has shapes with no Excel equivalent; they were drawn as rectangles: ${[...notes.shapes].sort().join(', ')}`);
     if (notes.arrows.size) warnings.push(`A draw.io diagram has arrowheads with no Excel equivalent; they were omitted: ${[...notes.arrows].sort().join(', ')}`);
+    if (notes.hollowArrows.size) warnings.push(`A draw.io diagram has hollow arrowheads that Excel draws filled: ${[...notes.hollowArrows].sort().join(', ')}`);
     if (notes.stencilElements.size) warnings.push(`A draw.io diagram has custom shape parts that Excel shapes cannot hold; they were omitted: ${[...notes.stencilElements].sort().join(', ')}`);
     return drawing;
 }
@@ -527,8 +593,25 @@ function vertexPaint(style: DrawioStyle): DrawioPaint {
         stroke: colorOf(style.values.strokeColor, '000000'),
         strokeAlpha: clamp01(opacity * numberOf(style, 'strokeOpacity', 100) / 100),
         strokeWidth: Math.max(0, numberOf(style, 'strokeWidth', 1)),
-        dashed: style.values.dashed === '1'
+        dashed: style.values.dashed === '1',
+        ...dashOf(style)
     };
+}
+
+/**
+ * スタイルのdashPatternを、線の太さに対する倍率の線と間隔の並びにする。draw.ioの長さは線の太さの倍率で、
+ * fixDash=1のときは線の太さによらないピクセル。個数が奇数ならSVGと同じく2回繰り返して偶数個にする。
+ * @param style - スタイル。
+ * @returns dashを持つオブジェクト。破線でない・dashPatternがない・正の有限な数でない値がある場合は空のオブジェクト。
+ */
+function dashOf(style: DrawioStyle): { dash?: number[] } {
+    if (style.values.dashed !== '1' || !style.values.dashPattern) return {};
+    const lengths = style.values.dashPattern.trim().split(/[\s,]+/).map(Number);
+    if (!lengths.length || !lengths.every((length) => Number.isFinite(length) && length > 0)) return {};
+    const width = Math.max(0, numberOf(style, 'strokeWidth', 1));
+    const scale = style.values.fixDash === '1' ? (width > 0 ? 1 / width : 1) : 1;
+    const pairs = lengths.length % 2 ? [...lengths, ...lengths] : lengths;
+    return { dash: pairs.map((length) => length * scale) };
 }
 
 /**
@@ -593,6 +676,14 @@ function ownBox(cell: DrawioCell, context: PageContext): DrawioRect | undefined 
             } else {
                 box = { x: (parentBox?.x ?? 0) + geometry.x, y: (parentBox?.y ?? 0) + geometry.y, width: geometry.width, height: geometry.height };
             }
+        } else if (geometry.relative) {
+            // 辺の子の頂点（端の飾り・番号の印など）: draw.ioのmxGraphView.getPointと同じく、辺の経路に沿った位置
+            // （xは-1〜1の相対位置、yは経路に垂直なずれ、offsetを足す）を枠の左上にする。
+            const points = edgePath(parent, context);
+            if (points) {
+                const at = pointAlong(points, geometry.x, geometry.y, geometry.offset);
+                box = { x: at.x, y: at.y, width: geometry.width, height: geometry.height };
+            }
         }
     }
     return box;
@@ -619,7 +710,11 @@ function originOf(cell: DrawioCell, context: PageContext): DrawioPoint {
 function vertexItems(cell: DrawioCell, context: PageContext): DrawioItem[] {
     const style = context.styles.get(cell)!;
     const parent = cell.parent ? context.cells.get(cell.parent) : undefined;
-    if (parent?.edge) return edgeChildLabel(cell, parent, style, context);
+    // 大きさのない辺の子（辺のラベル）と相対位置でない辺の子は、文字枠にして経路上の点を中心に置く。大きさがあり相対位置の
+    // 辺の子（端の飾り・番号の印）は、普通の頂点と同じく図形にする（位置はvertexBoxが辺の経路から求める）。
+    if (parent?.edge && !(cell.geometry?.relative && cell.geometry.width > 0 && cell.geometry.height > 0)) {
+        return edgeChildLabel(cell, parent, style, context);
+    }
     const box = vertexBox(cell, context);
     if (!box) return [];
     const shape = shapeNameOf(style);
@@ -629,7 +724,15 @@ function vertexItems(cell: DrawioCell, context: PageContext): DrawioItem[] {
     const rotation = numberOf(style, 'rotation', 0);
     const labelOutside = (style.values.labelPosition && style.values.labelPosition !== 'center')
         || (style.values.verticalLabelPosition && style.values.verticalLabelPosition !== 'middle');
-    const inner = labelOutside ? undefined : text;
+    let inner = labelOutside ? undefined : text;
+    // 余白（spacing）が図形より大きく文字の領域の幅・高さが0以下になる図形（円グラフの凡例の色見本など）は、文字の位置を
+    // 描くアプリに任せず、draw.ioと同じ位置に置いた別の文字枠にする。回転した図形とスイムレーンは対象外。
+    let detached: DrawioShape | undefined;
+    if (inner && shape !== 'swimlane' && rotation === 0
+        && (box.width - inner.insets.left - inner.insets.right <= 0 || box.height - inner.insets.top - inner.insets.bottom <= 0)) {
+        detached = detachedLabel(box, inner, style);
+        inner = undefined;
+    }
     let items: DrawioItem[];
     if (shape === 'swimlane') {
         items = swimlaneItems(cell, box, style, paint, text);
@@ -646,7 +749,29 @@ function vertexItems(cell: DrawioCell, context: PageContext): DrawioItem[] {
         items = presetShape(cell, shape, box, style, paint, inner, rotation, context.notes);
     }
     if (text && labelOutside && shape !== 'swimlane') items.push(outsideLabel(box, text, style));
+    if (detached) items.push(detached);
     return items;
+}
+
+/**
+ * 文字の領域（図形の枠から余白を除いた範囲）の幅・高さが0以下の図形の文字を、別の文字枠にする。draw.ioは折り返さない文字を
+ * 文字の領域を基準に揃える（中央揃えは領域の中心、左揃えは領域の左端、右揃えは右端。縦も同じ）ため、同じ位置に置く。
+ * 文字枠の大きさは文字の大きさの見積もり（centeredBox）で、文字枠の余白は0、折り返さない。
+ * @param box - 図形の枠。
+ * @param text - 図形の文字。
+ * @param style - スタイル（ラベルの背景色・枠線の色）。
+ * @returns 文字枠。
+ */
+function detachedLabel(box: DrawioRect, text: DrawioText, style: DrawioStyle): DrawioShape {
+    const left = box.x + text.insets.left;
+    const right = box.x + box.width - text.insets.right;
+    const top = box.y + text.insets.top;
+    const bottom = box.y + box.height - text.insets.bottom;
+    const plain: DrawioText = { ...text, insets: { left: 0, top: 0, right: 0, bottom: 0 }, wrap: false };
+    const size = centeredBox({ x: 0, y: 0 }, plain);
+    const x = text.align === 'l' ? left : text.align === 'r' ? right - size.width : (left + right) / 2 - size.width / 2;
+    const y = text.anchor === 't' ? top : text.anchor === 'b' ? bottom - size.height : (top + bottom) / 2 - size.height / 2;
+    return labelBox({ x, y, width: size.width, height: size.height }, plain, style);
 }
 
 /**
@@ -779,13 +904,17 @@ function labelBox(box: DrawioRect, text: DrawioText, style: DrawioStyle): Drawio
  * @returns 文字。空なら undefined。
  */
 function textOf(value: string, style: DrawioStyle): DrawioText | undefined {
-    const lines = labelLines(value, style.values.html === '1');
+    const html = style.values.html === '1';
+    const runs = html ? labelRuns(value) : undefined;
+    const lines = runs ? runs.map((line) => line.map((run) => run.text).join('')) : labelLines(value);
     if (!lines.length) return undefined;
+    const formatted = runs?.some((line) => line.some((run) => run.bold || run.italic || run.color));
     const fontStyle = numberOf(style, 'fontStyle', 0);
     const spacing = numberOf(style, 'spacing', 2);
     const family = style.values.fontFamily?.split(',')[0].trim().replace(/^["']|["']$/g, '');
     return {
         lines,
+        ...(formatted ? { runs } : {}),
         fontSize: Math.max(1, numberOf(style, 'fontSize', 11)),
         fontFamily: family && !DEFAULT_FONTS.has(family.toLowerCase()) ? family : undefined,
         color: colorOf(style.values.fontColor, '000000') ?? '000000',
@@ -805,24 +934,81 @@ function textOf(value: string, style: DrawioStyle): DrawioText | undefined {
     };
 }
 
+/** HTMLのラベルの改行の印（改行・段落の要素を置き換える）。ラベルの文字に現れないNUL文字を使う。 */
+const LINE_MARK = '\u0000';
+/** 閉じ要素を持たない（書式の入れ子に積まない）HTMLの要素。 */
+const VOID_ELEMENTS = new Set(['img', 'hr', 'input', 'meta', 'link', 'wbr', 'col', 'area', 'source']);
+
 /**
- * ラベルの値を行に分ける。HTMLのラベルは改行・段落の要素を改行にし、そのほかの要素を除いて文字だけを残す。
- * @param value - セルの値。
- * @param html - HTMLのラベル（html=1）か。
- * @returns 行。前後の空行は除く。
+ * HTMLのラベルを、行ごとのランに分ける。改行・段落の要素の扱いはlabelLinesと同じ（行の文字列が一致する）。
+ * そのほかの要素は除き、太字（b・strong、spanのfont-weight）・斜体（i・em）・文字色（fontのcolor、spanのcolor）だけを
+ * ランの書式として残す。閉じていない要素はラベルの終わりまで続くものとして扱い、対応のない閉じ要素は無視する。
+ * @param value - セルの値（HTML）。
+ * @returns 行ごとのラン。各行の末尾の空白と、前後の空行は除く。文字がなければ空の配列。
  */
-function labelLines(value: string, html: boolean): string[] {
-    let text = value;
-    if (html) {
-        const block = '(?:div|p|li|h[1-6]|tr)';
-        text = text
-            .replace(/<br\s*\/?>/gi, '\n')
-            .replace(new RegExp(`</${block}>\\s*<${block}\\b[^>]*>`, 'gi'), '\n')
-            .replace(new RegExp(`</?${block}\\b[^>]*>`, 'gi'), '\n')
-            .replace(/<[^>]*>/g, '');
-        text = decodeHTML(text);
+function labelRuns(value: string): DrawioRun[][] {
+    const block = '(?:div|p|li|h[1-6]|tr)';
+    const marked = value
+        .replace(/<br\s*\/?>/gi, LINE_MARK)
+        .replace(new RegExp(`</${block}>\\s*<${block}\\b[^>]*>`, 'gi'), LINE_MARK)
+        .replace(new RegExp(`</?${block}\\b[^>]*>`, 'gi'), LINE_MARK);
+    /** 開いている要素と、その要素が与える書式。 */
+    const stack: Array<{ name: string; bold?: boolean; italic?: boolean; color?: string }> = [];
+    const lines: DrawioRun[][] = [[]];
+    for (const token of marked.split(/(<[^>]*>)/)) {
+        const tag = /^<(\/?)([a-zA-Z][\w-]*)([^>]*?)(\/?)>$/.exec(token);
+        if (tag) {
+            const name = tag[2].toLowerCase();
+            if (tag[1]) {
+                const index = stack.map((entry) => entry.name).lastIndexOf(name);
+                if (index >= 0) stack.length = index;
+            } else if (!tag[4] && !VOID_ELEMENTS.has(name)) {
+                const attributes = decodeHTML(tag[3]);
+                const css = /\bstyle\s*=\s*(["'])(.*?)\1/i.exec(attributes)?.[2] ?? '';
+                const weight = /(?:^|;)\s*font-weight\s*:\s*([^;]+)/i.exec(css)?.[1].trim().toLowerCase();
+                const fontColor = name === 'font' ? /\bcolor\s*=\s*(["'])(.*?)\1/i.exec(attributes)?.[2] : undefined;
+                const cssColor = /(?:^|;)\s*color\s*:\s*([^;]+)/i.exec(css)?.[1].trim();
+                stack.push({
+                    name,
+                    bold: name === 'b' || name === 'strong' || weight === 'bold' || weight === 'bolder' || Number(weight) >= 600 || undefined,
+                    italic: name === 'i' || name === 'em' || undefined,
+                    color: colorOf(fontColor ?? cssColor, undefined)
+                });
+            }
+            continue;
+        }
+        if (token.startsWith('<')) continue;
+        const bold = stack.some((entry) => entry.bold) || undefined;
+        const italic = stack.some((entry) => entry.italic) || undefined;
+        const color = [...stack].reverse().find((entry) => entry.color)?.color;
+        decodeHTML(token).replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n').split(/[\n\u0000]/).forEach((part, index) => {
+            if (index) lines.push([]);
+            if (part) lines[lines.length - 1].push({ text: part, ...(bold ? { bold } : {}), ...(italic ? { italic } : {}), ...(color ? { color } : {}) });
+        });
     }
-    const lines = text.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n').split('\n').map((line) => line.replace(/\s+$/, ''));
+    for (const line of lines) {
+        // 行の末尾の空白を、末尾のランから順に除く（labelLinesの行の末尾の空白の除去と同じ）。
+        while (line.length) {
+            const last = line[line.length - 1];
+            last.text = last.text.replace(/\s+$/, '');
+            if (last.text) break;
+            line.pop();
+        }
+    }
+    /** 行が空白だけか。 */
+    const blank = (line: DrawioRun[]): boolean => !line.map((run) => run.text).join('').trim();
+    while (lines.length && blank(lines[0])) lines.shift();
+    while (lines.length && blank(lines[lines.length - 1])) lines.pop();
+    return lines;
+}
+
+/**
+ * HTMLでないラベルの値を行に分ける（HTMLのラベルはlabelRunsで分ける）。
+ * @param value - セルの値。
+ * @returns 行。各行の末尾の空白と、前後の空行は除く。
+ */
+function labelLines(value: string): string[] {
+    const lines = value.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n').split('\n').map((line) => line.replace(/\s+$/, ''));
     while (lines.length && !lines[0].trim()) lines.shift();
     while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
     return lines;
@@ -1142,17 +1328,32 @@ function edgeItems(cell: DrawioCell, context: PageContext): DrawioItem[] {
         strokeAlpha: clamp01(opacity * numberOf(style, 'strokeOpacity', 100) / 100),
         fillAlpha: 1,
         strokeWidth: Math.max(0, numberOf(style, 'strokeWidth', 1)),
-        dashed: style.values.dashed === '1'
+        dashed: style.values.dashed === '1',
+        ...dashOf(style)
     };
     const line: DrawioLine = {
         type: 'line', points, curved: style.values.curved === '1' && points.length > 2, paint,
         startArrow: arrowOf(style, 'start', context.notes),
         endArrow: arrowOf(style, 'end', context.notes)
     };
+    // 経路と同じく、表示されない端点は表示される祖先へ付け替えてから接続する。
+    const start = connectionAt(visibleTerminal(cell.source ? context.cells.get(cell.source) : undefined, context)?.id, points[0], context);
+    const end = connectionAt(visibleTerminal(cell.target ? context.cells.get(cell.target) : undefined, context)?.id, points[points.length - 1], context);
+    // 3点以上の経路は、Excelのコネクタで同じ形に描ける場合だけコネクタにして接続する（図形を動かすと線が追従する）。
+    // コネクタの両端は横向きに出入りするため、接続するのは左右の接続点（1・3）の端だけにする（上下の接続点へつなぐと、
+    // Excelで図形を動かしたときに縦向きにつなぎ直されて形が変わる）。接続できる端がなければ、描けない複雑な経路と同じく
+    // 形を保つためフリーフォームのまま（接続なし）にする。
+    /** 接続が左右の接続点（1・3）ならそのまま、上下の接続点か接続なしならundefinedを返す。 */
+    const sideways = (connection: DrawioConnection | undefined): DrawioConnection | undefined =>
+        connection && (connection.site === 1 || connection.site === 3) ? connection : undefined;
+    const connector = points.length > 2 && (sideways(start) || sideways(end)) ? connectorOf(points, line.curved) : undefined;
     if (points.length === 2) {
-        // 経路と同じく、表示されない端点は表示される祖先へ付け替えてから接続する。
-        line.start = connectionAt(visibleTerminal(cell.source ? context.cells.get(cell.source) : undefined, context)?.id, points[0], context);
-        line.end = connectionAt(visibleTerminal(cell.target ? context.cells.get(cell.target) : undefined, context)?.id, points[1], context);
+        line.start = start;
+        line.end = end;
+    } else if (connector) {
+        line.start = sideways(start);
+        line.end = sideways(end);
+        line.connector = connector;
     }
     const items: DrawioItem[] = [line];
     const text = textOf(cell.value, style);
@@ -1164,7 +1365,7 @@ function edgeItems(cell: DrawioCell, context: PageContext): DrawioItem[] {
 }
 
 /**
- * 辺の子のラベル（edgeLabelなどの頂点）を、辺の経路に沿った位置の文字枠にする。
+ * 辺の子のラベル（edgeLabelなどの大きさのない頂点と、相対位置でない頂点）を、辺の経路に沿った位置を中心にした文字枠にする。
  * @param cell - ラベルの頂点。
  * @param edge - 親の辺。
  * @param style - ラベルのスタイル。
@@ -1562,13 +1763,17 @@ function arrowOf(style: DrawioStyle, end: 'start' | 'end', notes: ConversionNote
         notes.arrows.add(name);
         return undefined;
     }
+    // Excelの矢印の端（三角・丸・ひし形）は塗りつぶしだけで、白抜きにできない。塗りなしの指定は塗りつぶしで描き、警告にする。
+    if (style.values[`${end}Fill`] === '0' && type !== 'arrow') notes.hollowArrows.add(name);
     const size = numberOf(style, `${end}Size`, 6);
     return { type, size: size <= 4 ? 'sm' : size <= 8 ? 'med' : 'lg' };
 }
 
 /**
- * 線の端点が、端点のセルの図形の接続点にあれば接続を返す。接続はExcelの四角形・角丸四角形・ひし形の4つの接続点
- * （0上・1左・2下・3右）だけを使い、回転した図形・stencilには付けない（接続点の位置が一致しないため）。
+ * 線の端点が、端点のセルの図形の接続点の近く（SITE_TOLERANCE以内）にあれば接続を返す。接続はExcelの四角形・角丸四角形・
+ * ひし形の4つの接続点（0上・1左・2下・3右。四角形は辺の中点、ひし形は頂点）だけを使い、回転した図形・stencilには付けない
+ * （接続点の位置が一致しないため）。接続点から離れた端点（辺の中点以外から出る線、輪郭の外から出る線）は接続しない。
+ * Excelで図形を動かしたときに線の端が接続点へ引き直されて、図と違う形になるため。
  * @param cellId - 端点のセルのID。
  * @param point - 線の端点。
  * @param context - ページの状態。
@@ -1586,8 +1791,76 @@ function connectionAt(cellId: string | undefined, point: DrawioPoint, context: P
         { x: box.x + box.width / 2, y: box.y }, { x: box.x, y: box.y + box.height / 2 },
         { x: box.x + box.width / 2, y: box.y + box.height }, { x: box.x + box.width, y: box.y + box.height / 2 }
     ];
-    const site = sites.findIndex((candidate) => Math.hypot(candidate.x - point.x, candidate.y - point.y) <= 1.5);
+    const site = sites.findIndex((candidate) => Math.hypot(candidate.x - point.x, candidate.y - point.y) <= SITE_TOLERANCE);
     return site >= 0 ? { cellId: cell.id, site } : undefined;
+}
+
+/**
+ * 3点以上の経路を、Excelのコネクタ（Z字の折れ線・S字の曲線）で表す形を求める。
+ * 使うのは、LibreOffice Calcでも標準図形の形どおりに描かれる組み合わせだけにする。Calcはコネクタの形（preset）に従わず、
+ * 枠の縦横比から出入りの向きを決めて描くため、次の場合だけコネクタにし、それ以外はundefined（呼び出し側がフリーフォームにする）:
+ *   - 経路の枠が横に長い（横の差 > 縦の差）。縦に長い枠のZ字・S字は、Calcでは縦向きに出入りする形に崩れる。
+ *   - 始めと終わりの区間がどちらも横向きで、始点から終点へ向かう向き。L字（bentConnector2・curvedConnector2）は
+ *     Calcでは枠の縦横比によらず崩れるため使わない。回転（rot）もCalcが無視するため使わない。
+ * 折れ線は縦横の区間だけで、同じ向きの区間をまとめて3区間（横・縦・横）になり、中央の縦の区間が枠の中央にある場合
+ * （CalcはZ字の中央の区間の位置adj1を読まないため。MIDDLE_TOLERANCEを参照）。曲線は、点が横・縦とも一方向にだけ
+ * 進む（単調な）場合。向きは反転（flipH・flipV）で表す。
+ * @param points - 経路（3点以上）。
+ * @param curved - 曲線か。
+ * @returns コネクタの形。表せない経路ならundefined。
+ */
+function connectorOf(points: DrawioPoint[], curved: boolean): DrawioConnectorShape | undefined {
+    const path = points.filter((point, index) => !index || Math.hypot(point.x - points[index - 1].x, point.y - points[index - 1].y) > 0.01);
+    if (path.length < 3) return undefined;
+    const first = path[0];
+    const last = path[path.length - 1];
+    const dx = last.x - first.x;
+    const dy = last.y - first.y;
+    if (Math.abs(dy) < 0.5 || !(Math.abs(dx) > Math.abs(dy))) return undefined;
+    /** 向きを主な軸の単位ベクトルにする。 */
+    const axis = (from: DrawioPoint, to: DrawioPoint): DrawioPoint => Math.abs(to.x - from.x) >= Math.abs(to.y - from.y)
+        ? { x: Math.sign(to.x - from.x), y: 0 } : { x: 0, y: Math.sign(to.y - from.y) };
+    const startDirection = axis(path[0], path[1]);
+    const endDirection = axis(path[path.length - 2], last);
+    // 反転の前の形は、枠の左上から右向きに出て右下に右向きで着く。反転で表せるのは、両端とも始点から終点への横向きの場合。
+    const forward = Math.sign(dx);
+    if (startDirection.y !== 0 || endDirection.y !== 0 || startDirection.x !== forward || endDirection.x !== forward) return undefined;
+    let middle = 0.5;
+    if (curved) {
+        const monotone = path.every((point, index) => !index
+            || ((point.x - path[index - 1].x) * dx >= -0.01 && (point.y - path[index - 1].y) * dy >= -0.01));
+        if (!monotone) return undefined;
+    } else {
+        // 縦横の区間だけにし、同じ向きに続く点をまとめる。
+        const corners: DrawioPoint[] = [path[0]];
+        for (let index = 1; index < path.length; index += 1) {
+            const point = path[index];
+            const previous = corners[corners.length - 1];
+            if (Math.abs(point.x - previous.x) > 0.01 && Math.abs(point.y - previous.y) > 0.01) return undefined;
+            if (corners.length >= 2) {
+                const before = corners[corners.length - 2];
+                const sameDirection = (Math.abs(before.x - previous.x) <= 0.01 && Math.abs(previous.x - point.x) <= 0.01)
+                    || (Math.abs(before.y - previous.y) <= 0.01 && Math.abs(previous.y - point.y) <= 0.01);
+                if (sameDirection) corners[corners.length - 1] = point;
+                else corners.push(point);
+            } else {
+                corners.push(point);
+            }
+        }
+        // 横・縦・横の3区間だけ。両端の区間が横向きなので、4点なら中央の区間は縦になる。
+        if (corners.length !== 4) return undefined;
+        middle = (corners[1].x - first.x) / dx;
+        // CalcはZ字の中央の区間の位置（adj1）を読まず、常に枠の中央に描く。中央からずれた経路をコネクタにすると、Calcでは
+        // 線が図形の上を通るなど元の図と違う形になるため、中央（50%）から許容差を超えてずれる経路はフリーフォームにする。
+        if (!(Math.abs(middle - 0.5) <= MIDDLE_TOLERANCE)) return undefined;
+    }
+    return {
+        preset: curved ? 'curvedConnector3' : 'bentConnector3',
+        flipH: dx < 0,
+        flipV: dy < 0,
+        box: { x: Math.min(first.x, last.x), y: Math.min(first.y, last.y), width: Math.abs(dx), height: Math.abs(dy) },
+        adjust: Math.round(middle * 100000)
+    };
 }
 
 /**
@@ -1616,7 +1889,10 @@ function validateDrawing(drawing: DrawioDrawing): void {
     /** 要素が範囲内か。 */
     const itemOk = (item: DrawioItem): boolean => {
         if (item.type === 'group') return rectOk(item.box) && item.items.every(itemOk);
-        if (item.type === 'line') return paintOk(item.paint) && item.points.every((point) => coordinate(point.x) && coordinate(point.y));
+        if (item.type === 'line') {
+            return paintOk(item.paint) && item.points.every((point) => coordinate(point.x) && coordinate(point.y))
+                && (!item.connector || (rectOk(item.connector.box) && Number.isFinite(item.connector.adjust)));
+        }
         if (!rectOk(item.box) || !paintOk(item.paint) || !Number.isFinite(item.rotation)) return false;
         if (item.text && !(Number.isFinite(item.text.fontSize) && Object.values(item.text.insets).every((inset) => Number.isFinite(inset) && inset >= 0))) return false;
         if (item.geometry.type === 'preset') return Object.values(item.geometry.adjust ?? {}).every(Number.isFinite);
@@ -1647,6 +1923,7 @@ function validateDrawing(drawing: DrawioDrawing): void {
  */
 function nearOrigin(drawing: DrawioDrawing): DrawioDrawing {
     const { bounds } = drawing;
+    /** 座標がMAX_COORDINATEの範囲の内側か。 */
     const inside = (value: number): boolean => Math.abs(value) <= MAX_COORDINATE;
     if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return drawing;
     if (inside(bounds.x) && inside(bounds.y) && inside(bounds.x + bounds.width) && inside(bounds.y + bounds.height)) return drawing;
@@ -1656,7 +1933,12 @@ function nearOrigin(drawing: DrawioDrawing): DrawioDrawing {
     const move = (box: DrawioRect): DrawioRect => ({ ...box, x: box.x + dx, y: box.y + dy });
     /** 要素を移す（図形・まとまりは枠、線は経路の点。フリーフォームの輪郭は図形の枠に対する座標なので変えない）。 */
     const shift = (item: DrawioItem): DrawioItem => {
-        if (item.type === 'line') return { ...item, points: item.points.map((point) => ({ x: point.x + dx, y: point.y + dy })) };
+        if (item.type === 'line') {
+            return {
+                ...item, points: item.points.map((point) => ({ x: point.x + dx, y: point.y + dy })),
+                ...(item.connector ? { connector: { ...item.connector, box: move(item.connector.box) } } : {})
+            };
+        }
         if (item.type === 'group') return { ...item, box: move(item.box), items: item.items.map((child) => shift(child) as DrawioShape) };
         return { ...item, box: move(item.box) };
     };

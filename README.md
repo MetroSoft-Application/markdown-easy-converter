@@ -280,13 +280,21 @@ It includes patterns that report warnings, so it fails with `--strict`.
 - With `--xlsx-drawio-shapes`, an SVG image that holds a draw.io diagram, such as a local `*.drawio.svg` file or a `data:` URL, becomes Excel shapes instead of a picture.\
   The shapes and lines are placed on the sheet one by one, not grouped, so connectors stay attached without ungrouping.\
   Remote SVG images stay pictures.\
-  Shapes, text, and lines stay editable, at the same place and size as the picture.\
+  Shapes, text, and lines stay editable, in the area of the picture.\
+  They are placed at fixed positions on the sheet, so their layout does not depend on column widths.\
+  They do not move with the cells, so inserting or deleting rows or columns above them shifts the text but not the diagram.\
   Common shapes map to Excel shapes. Custom shapes from the diagram file, such as those converted from Mermaid, become freeforms.\
-  Straight lines become connectors. A connector end is attached to a rectangle or diamond when it meets the middle of a side.\
-  Bent and curved lines become freeforms. Automatic routes are approximated.\
-  HTML labels keep their text and line breaks, but not formatting inside the label.\
+  Straight lines become connectors. So do S-shaped curves, and Z-shaped bent lines with the middle part halfway, that leave and enter sideways and are wider than tall.\
+  A connector end is attached to an unrotated rectangle or diamond only when it is at the middle of a side or at a corner of a diamond.\
+  Ends elsewhere stay unattached, because Excel would move them to those points when a shape is moved.\
+  The ends of bent and curved connectors are attached only at the left or right side.\
+  Other bent and curved lines, and those with no attachable end, become freeforms without attachments, so that LibreOffice Calc draws them as in the diagram.\
+  Automatic routes are approximated.\
+  LibreOffice Calc does not read the attachments, and saving the file in Calc removes them.\
+  HTML labels keep their text, line breaks, bold, italic, and text colors.\
   Shapes and arrowheads with no Excel equivalent become rectangles or plain line ends, with a warning.\
   For example, the cardinality marks of ER diagrams are lost.\
+  Hollow arrowheads are drawn filled, with a warning.\
   Text and images inside custom shapes are omitted, with a warning.\
   A diagram that cannot be read stays a picture, with a warning.\
   For a file with several pages, the page that matches the SVG size is used.

@@ -1,7 +1,10 @@
 /**
  * @fileoverview draw.ioの図の中間表現（drawio.ts）を、Excelの描画パーツ（DrawingML）の図形へ書き出す。実行境界: Node（CLI）。
  *
- * 図の要素（図形・線・1つのセルの複数の図形のまとまり）を、それぞれシートのセルに固定した独立の配置（xdr:oneCellAnchor）にする。
+ * 図の要素（図形・線・1つのセルの複数の図形のまとまり）を、それぞれシート上の絶対位置に置いた独立の配置（xdr:absoluteAnchor）にする。
+ * セルに固定（oneCellAnchor）しないのは、列のピクセル幅が環境（標準フォント・DPI。Calcでは約22px）で変わり、要素ごとに
+ * 列から位置を決め直すと要素の間隔だけが縮んで図が崩れるため。絶対位置なら要素どうしの位置関係は列の幅に左右されない
+ * （図全体の位置は、画像として置く位置の見積もり（列の幅COLUMN_WIDTH_PX）からずれ得る）。
  * 図全体をグループにしないのは、Excelでグループ化を解除する操作をしなくても、コネクタの接続（stCxn・endCxn）が
  * シート上の図形どうしを直接指すようにするため。
  * 図は、画像として置くはずだった位置（左上のセルとずれ）・大きさの枠に縦横比を保って収める。モデル座標から
@@ -32,33 +35,16 @@ const MIN_FONT_SIZE = 100;
 /** DrawingMLの文字サイズの最大値（1/100pt、4000pt）。スキーマの上限。 */
 const MAX_FONT_SIZE = 400000;
 
-/** シート上の位置を、そこを含むセルとセルの左上からのずれで表したもの（CSSピクセル）。 */
-export interface DrawioCellPosition {
-    /** 位置を含むセルの列（0始まり）。 */
-    column: number;
-    /** 位置を含むセルの行（0始まり）。 */
-    row: number;
-    /** セルの左端からの横のずれ（0以上、セルの幅未満）。 */
-    columnOffsetPx: number;
-    /** セルの上端からの縦のずれ（0以上、セルの高さ未満）。 */
-    rowOffsetPx: number;
-}
-
 /** 図を置く位置と大きさ（CSSピクセル）。 */
 export interface DrawioAnchor {
     /** 画像としての表示寸法。図はこの枠に縦横比を保って収める。 */
     widthPx: number;
     /** 画像としての表示の高さ。 */
     heightPx: number;
-    /** 枠の左上の、シートの左上からの横の位置（左上のセルの左端の位置＋セル内のずれ）。 */
+    /** 枠の左上の、シートの左上からの横の位置の見積もり（左上のセルの左端の位置＋セル内のずれ）。 */
     sheetXPx: number;
     /** 枠の左上の、シートの上端からの縦の位置（左上のセルの上端の位置＋セル内のずれ）。 */
     sheetYPx: number;
-    /**
-     * シート上の位置（シートの左上からのCSSピクセル、0以上）を、そこを含むセルとずれにする。各要素の配置（xdr:from）に使う。
-     * sheetXPx・sheetYPxと同じ列の幅・行の高さで求めること（xfrmのoffに書く位置と配置のセルが食い違わないようにするため）。
-     */
-    locate: (sheetXPx: number, sheetYPx: number) => DrawioCellPosition;
 }
 
 /** 書き出しの設定。 */
@@ -93,18 +79,18 @@ interface WriteContext {
 interface PlacedXml {
     /** 要素のXML（sp・cxnSp・grpSp）。 */
     xml: string;
-    /** 要素の枠（xfrmのoff・ext、EMU）。配置のセルと大きさに使う。 */
+    /** 要素の枠の左上（xfrmのoff、EMU）。配置の位置（xdr:pos）に使う。 */
     off: DrawioPoint;
-    /** 要素の幅・高さ（EMU）。 */
+    /** 要素の幅・高さ（xfrmのext、EMU）。配置の大きさ（xdr:ext）に使う。 */
     ext: { width: number; height: number };
 }
 
 /**
- * 図を、要素ごとにセルに固定した図形（xdr:oneCellAnchorの並び）として書き出す。
+ * 図を、要素ごとにシート上の絶対位置に置いた図形（xdr:absoluteAnchorの並び）として書き出す。
  * @param drawing - 変換した図。
- * @param anchor - 置く位置と大きさ、シート上の位置からセルを求める関数。
+ * @param anchor - 置く位置と大きさ。
  * @param options - IDの採番・フォント・名前・代替テキスト。
- * @returns oneCellAnchor要素を描く順に並べたXML。要素がなければ空文字列。
+ * @returns absoluteAnchor要素を描く順に並べたXML。要素がなければ空文字列。
  */
 export function drawioAnchorsXml(drawing: DrawioDrawing, anchor: DrawioAnchor, options: DrawioXmlOptions): string {
     const bounds = drawing.bounds;
@@ -122,13 +108,11 @@ export function drawioAnchorsXml(drawing: DrawioDrawing, anchor: DrawioAnchor, o
     assignIds(drawing.items, context);
     return drawing.items.map((item) => {
         const placed = item.type === 'group' ? groupXml(item, context) : item.type === 'line' ? lineXml(item, context) : shapeXml(item, context, true);
-        // 線の太さの分などで枠の左上がシートの外（負の位置）になる場合も、配置のセルはシートの左上（0, 0）にする。
-        const cell = anchor.locate(Math.max(0, placed.off.x / EMU_PER_PIXEL), Math.max(0, placed.off.y / EMU_PER_PIXEL));
-        return '<xdr:oneCellAnchor>'
-            + `<xdr:from><xdr:col>${cell.column}</xdr:col><xdr:colOff>${emu(cell.columnOffsetPx)}</xdr:colOff>`
-            + `<xdr:row>${cell.row}</xdr:row><xdr:rowOff>${emu(cell.rowOffsetPx)}</xdr:rowOff></xdr:from>`
+        // 配置の位置はxfrmのoffと同じ値にする。枠の左上がシートの外（負の位置）になる場合はシートの端（0）に置く。
+        return '<xdr:absoluteAnchor>'
+            + `<xdr:pos x="${Math.max(0, placed.off.x)}" y="${Math.max(0, placed.off.y)}"/>`
             + `<xdr:ext cx="${placed.ext.width}" cy="${placed.ext.height}"/>`
-            + placed.xml + '<xdr:clientData/></xdr:oneCellAnchor>';
+            + placed.xml + '<xdr:clientData/></xdr:absoluteAnchor>';
     }).join('');
 }
 
@@ -218,8 +202,9 @@ function shapeXml(shape: DrawioShape, context: WriteContext, top: boolean): Plac
 }
 
 /**
- * 線を書き出す。点はシート上の位置へ換算してから使う。2点の直線はコネクタ（xdr:cxnSp）にし、接続先があれば図形へ接続する
- * （Excelで図形を動かすと追従する）。3点以上・曲線はフリーフォームの開いた経路にする。
+ * 線を書き出す。点はシート上の位置へ換算してから使う。2点の直線と、コネクタの形（connector）を持つ3点以上の経路は
+ * コネクタ（xdr:cxnSp）にし、接続先があれば図形へ接続する（Excelで図形を動かすと追従する）。
+ * それ以外の3点以上の経路・曲線はフリーフォームの開いた経路にする。
  * @param line - 線。
  * @param context - 書き出し中の状態。
  * @returns XMLと枠。
@@ -234,14 +219,27 @@ function lineXml(line: DrawioLine, context: WriteContext): PlacedXml {
     const off = { x: emu(left), y: emu(top) };
     const ext = { width: emu(Math.max(...xs) - left), height: emu(Math.max(...ys) - top) };
     const style = lineStyleXml(line.paint, context, line.startArrow, line.endArrow);
+    /** 接続を書き出す。接続先の図形がない場合は書かない。 */
+    const connection = (tag: string, value: DrawioLine['start']): string => {
+        const target = value && context.shapeIds.get(value.cellId);
+        return target ? `<a:${tag} id="${target}" idx="${value.site}"/>` : '';
+    };
+    if (line.connector) {
+        // 折れ線・曲線のコネクタ。枠は形（DrawioConnectorShape）の枠をシート上へ写したもので、反転は形のとおり。
+        // 回転は書かない。形の側（connectorOf）で、LibreOffice Calcも形どおりに描く組み合わせ（横に長い枠のZ字・S字）だけを選んでいる。
+        const shape = line.connector;
+        const placed = sheetBox(shape.box, context);
+        const attributes = (shape.flipH ? ' flipH="1"' : '') + (shape.flipV ? ' flipV="1"' : '');
+        const guide = `<a:gd name="adj1" fmla="val ${Math.max(-2147483648, Math.min(2147483647, shape.adjust))}"/>`;
+        const xml = `<xdr:cxnSp macro=""><xdr:nvCxnSpPr>${nonVisualXml(id, 'Connector', context, true)}`
+            + `<xdr:cNvCxnSpPr>${connection('stCxn', line.start)}${connection('endCxn', line.end)}</xdr:cNvCxnSpPr></xdr:nvCxnSpPr>`
+            + `<xdr:spPr><a:xfrm${attributes}><a:off x="${placed.off.x}" y="${placed.off.y}"/><a:ext cx="${placed.ext.width}" cy="${placed.ext.height}"/></a:xfrm>`
+            + `<a:prstGeom prst="${shape.preset}"><a:avLst>${guide}</a:avLst></a:prstGeom><a:noFill/>` + style + '</xdr:spPr></xdr:cxnSp>';
+        return { xml, ...placed };
+    }
     if (points.length === 2 && !line.curved) {
         const [from, to] = points;
         const flip = (to.x < from.x ? ' flipH="1"' : '') + (to.y < from.y ? ' flipV="1"' : '');
-        /** 接続を書き出す。接続先の図形がない場合は書かない。 */
-        const connection = (tag: string, value: DrawioLine['start']): string => {
-            const target = value && context.shapeIds.get(value.cellId);
-            return target ? `<a:${tag} id="${target}" idx="${value.site}"/>` : '';
-        };
         const xml = `<xdr:cxnSp macro=""><xdr:nvCxnSpPr>${nonVisualXml(id, 'Connector', context, true)}`
             + `<xdr:cNvCxnSpPr>${connection('stCxn', line.start)}${connection('endCxn', line.end)}</xdr:cNvCxnSpPr></xdr:nvCxnSpPr>`
             + `<xdr:spPr><a:xfrm${flip}><a:off x="${off.x}" y="${off.y}"/><a:ext cx="${ext.width}" cy="${ext.height}"/></a:xfrm>`
@@ -341,8 +339,23 @@ function lineStyleXml(paint: DrawioPaint, context: WriteContext, start?: DrawioA
         value ? `<a:${tag} type="${value.type}" w="${value.size}" len="${value.size}"/>` : '';
     // 線の太さはExcelの上限（20116800EMU）を超えないようにする。
     return `<a:ln w="${Math.min(MAX_LINE_WIDTH, Math.max(1, emu(paint.strokeWidth * context.scale)))}"><a:solidFill>${colorXml(paint.stroke, paint.strokeAlpha)}</a:solidFill>`
-        + (paint.dashed ? '<a:prstDash val="dash"/>' : '')
+        + (paint.dashed ? dashXml(paint.dash) : '')
         + arrow('headEnd', start) + arrow('tailEnd', end) + '</a:ln>';
+}
+
+/**
+ * 破線の種類を書き出す。線と間隔の長さがあれば、その比のとおりの任意の破線（custDash）にする。DrawingMLの長さは
+ * 線の太さに対する千分率（100000が線の太さと同じ）で、int32の範囲の正の整数に丸める。
+ * @param dash - 線と間隔の長さ（線の太さに対する倍率、偶数個）。undefinedなら既定の破線。
+ * @returns prstDashまたはcustDash要素のXML。
+ */
+function dashXml(dash: number[] | undefined): string {
+    if (!dash?.length) return '<a:prstDash val="dash"/>';
+    /** 倍率をDrawingMLの千分率にする。 */
+    const unit = (value: number): number => Math.max(1, Math.min(2147483647, Math.round(value * 100000)));
+    const pairs: string[] = [];
+    for (let index = 0; index + 1 < dash.length; index += 2) pairs.push(`<a:ds d="${unit(dash[index])}" sp="${unit(dash[index + 1])}"/>`);
+    return `<a:custDash>${pairs.join('')}</a:custDash>`;
 }
 
 /**
@@ -366,12 +379,22 @@ function textBodyXml(text: DrawioText | undefined, context: WriteContext): strin
     const scale = context.scale;
     const size = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(text.fontSize * scale * 0.75 * 100)));
     const font = escapeXml(text.fontFamily ?? context.options.baseFont);
-    const properties = `sz="${size}"${text.bold ? ' b="1"' : ''}${text.italic ? ' i="1"' : ''}`
+    /** ランの書式の属性（大きさ・太字・斜体・下線・取り消し線）。ラベル全体の太字・斜体はランの指定がなくても付ける。 */
+    const propertiesOf = (bold: boolean, italic: boolean): string => `sz="${size}"${bold ? ' b="1"' : ''}${italic ? ' i="1"' : ''}`
         + `${text.underline ? ' u="sng"' : ''}${text.strike ? ' strike="sngStrike"' : ''}`;
-    const fonts = `<a:solidFill><a:srgbClr val="${text.color}"/></a:solidFill><a:latin typeface="${font}"/><a:ea typeface="${font}"/><a:cs typeface="${font}"/>`;
-    const paragraphs = text.lines.map((line) => `<a:p><a:pPr algn="${text.align}"/>`
-        + (line ? `<a:r><a:rPr ${properties}>${fonts}</a:rPr><a:t>${escapeXml(line)}</a:t></a:r>` : '')
-        + `<a:endParaRPr ${properties}>${fonts}</a:endParaRPr></a:p>`).join('');
+    /** 文字色とフォントの要素。 */
+    const fontsOf = (color: string): string =>
+        `<a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="${font}"/><a:ea typeface="${font}"/><a:cs typeface="${font}"/>`;
+    const properties = propertiesOf(text.bold, text.italic);
+    const fonts = fontsOf(text.color);
+    // HTMLのラベルの一部にだけ書式がある行は、ラン（DrawioRun）ごとに書式を付ける。そうでなければ行全体を1つのランにする。
+    const paragraphs = text.lines.map((line, index) => {
+        const runs = text.runs?.[index] ?? (line ? [{ text: line }] : []);
+        return `<a:p><a:pPr algn="${text.align}"/>`
+            + runs.filter((run) => run.text).map((run) => `<a:r><a:rPr ${propertiesOf(text.bold || run.bold === true, text.italic || run.italic === true)}>`
+                + `${fontsOf(run.color ?? text.color)}</a:rPr><a:t>${escapeXml(run.text)}</a:t></a:r>`).join('')
+            + `<a:endParaRPr ${properties}>${fonts}</a:endParaRPr></a:p>`;
+    }).join('');
     /** 余白をEMUにし、ST_Coordinate32（int32）の範囲へ丸める。大きなspacingの図でもExcelが開けるようにする。 */
     const inset = (pixels: number): number => Math.min(MAX_INSET, Math.max(0, emu(pixels * scale)));
     const insets = text.insets;

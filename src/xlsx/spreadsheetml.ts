@@ -470,7 +470,8 @@ function headerFooterText(value: string, align: PdfTextAlign, fontSize: number, 
 /**
  * 画像の描画パーツを作る。各画像は左上をセルに固定し（oneCellAnchor）、大きさは描画結果の寸法のまま置く。
  * セルの幅・高さが変わっても画像の大きさが変わらないようにするため。
- * draw.ioの図（input.diagrams）は、同じ位置・大きさの枠に、要素ごとにセルへ固定した図形として置く（drawioXml.ts）。
+ * draw.ioの図（input.diagrams）は、同じ位置・大きさの枠に、要素ごとに絶対位置へ置いた図形として置く（drawioXml.ts）。
+ * 横の位置は列の幅COLUMN_WIDTH_PXでの見積もり、縦の位置は行の高さ（pt）から求めた値。
  * @param input - 組み立ての入力。
  * @param rels - 描画パーツの関係（画像）の登録先。
  * @returns drawing1.xml。画像・図がなければundefined。
@@ -484,7 +485,6 @@ function drawingXml(input: XlsxBuildInput, rels: Relationships): string | undefi
     /** 次の図形のIDを返す。 */
     const nextId = (): number => ++lastId;
     const rowTop = rowTopPixels(input.layout);
-    const rowAt = rowAtPixels(rowTop);
     let diagramCount = 0;
     // 画像の名前（Picture N）は画像だけの連番にし、draw.ioの図があっても番号を飛ばさない。
     let pictureCount = 0;
@@ -495,13 +495,7 @@ function drawingXml(input: XlsxBuildInput, rels: Relationships): string | undefi
             return drawioAnchorsXml(diagram, {
                 widthPx: placement.widthPx, heightPx: placement.heightPx,
                 sheetXPx: placement.column * COLUMN_WIDTH_PX + placement.columnOffsetPx,
-                sheetYPx: rowTop(placement.row) + placement.rowOffsetPx,
-                locate: (xPx, yPx) => {
-                    // 範囲外の番地を書くとExcelが開けないため、シートの最後の列・行で止める（その先はずれを大きくして位置を保つ）。
-                    const column = Math.min(MAX_COLUMN, Math.floor(xPx / COLUMN_WIDTH_PX));
-                    const row = rowAt(yPx);
-                    return { column, row, columnOffsetPx: xPx - column * COLUMN_WIDTH_PX, rowOffsetPx: yPx - rowTop(row) };
-                }
+                sheetYPx: rowTop(placement.row) + placement.rowOffsetPx
             }, { nextId, baseFont: input.baseFont.name, name: `draw.io ${diagramCount}`, alt: placement.alt });
         }
         const media = input.media[placement.image]!;
@@ -528,29 +522,7 @@ function drawingXml(input: XlsxBuildInput, rels: Relationships): string | undefi
 }
 
 /**
- * シート上の縦の位置（シートの上端からのCSSピクセル）を含む行を求める関数を作る。draw.ioの図の各要素を置くセルに使う。
- * 行の上端（rowTop）は行の番号に対して増え続けるため、二分探索で求める（行の高さの指定の数をKとして、1回あたりO(K log 行数)）。
- * @param rowTop - 行の上端の位置を求める関数（rowTopPixelsの結果）。
- * @returns 位置（0以上）を受け取り、rowTop(row) <= 位置 < rowTop(row + 1) となる行（0始まり）を返す関数。
- * 高さの指定がない行は標準の行の高さとして求める。Excelの最後の行（MAX_ROW）より下にはしない。
- */
-function rowAtPixels(rowTop: (row: number) => number): (yPx: number) => number {
-    return (yPx) => {
-        let low = 0;
-        let high = 1;
-        // 探索の上限を、位置を含む行より下になるまで倍々に広げる。
-        while (high <= MAX_ROW && rowTop(high) <= yPx) high = Math.min(MAX_ROW + 1, high * 2);
-        while (high - low > 1) {
-            const middle = Math.floor((low + high) / 2);
-            if (rowTop(middle) <= yPx) low = middle;
-            else high = middle;
-        }
-        return low;
-    };
-}
-
-/**
- * 行の上端の位置（シートの左上からのCSSピクセル）を求める関数を作る。draw.ioの図の各要素の位置（xfrmのoff）とセルに使う。
+ * 行の上端の位置（シートの左上からのCSSピクセル）を求める関数を作る。draw.ioの図の各要素の絶対位置に使う。
  * @param layout - セル配置（既定と異なる行の高さを含む）。
  * @returns 行番号（0始まり）から上端の位置を返す関数。
  */
