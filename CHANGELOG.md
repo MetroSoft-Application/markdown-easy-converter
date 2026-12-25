@@ -39,3 +39,7 @@
 ## 0.3.5
 
 - Adds `--format xlsx` for Excel grid sheets that show indentation as columns.
+
+## 0.3.6
+
+- Adds `--xlsx-drawio-shapes` to write draw.io diagrams in XLSX as editable Excel shapes.
