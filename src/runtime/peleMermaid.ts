@@ -9,6 +9,7 @@ import {
     normalizeMermaidFontSize,
     type MermaidInteraction
 } from '../shared/protocol';
+import { openPage } from './openPage';
 
 /** 出力エンジンのPele描画で得るSVGまたはPNGと操作領域。 */
 export interface PeleMermaidResult {
@@ -432,7 +433,7 @@ async function acquireRendererPage(workerPath: string, acquireBrowser: () => Pro
             const context = await browser.newContext({ javaScriptEnabled: true });
             browserContext = context;
             await context.route('**/*', (route) => route.abort('blockedbyclient'));
-            const page = await context.newPage();
+            const page = await openPage(context);
             await page.setContent('<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' blob:; worker-src blob:; img-src data: blob:; style-src \'unsafe-inline\'; font-src data:"></head><body></body></html>');
             const workerSource = await readWorkerSource(workerPath);
             await page.evaluate(async (source) => {

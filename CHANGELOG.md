@@ -43,3 +43,7 @@
 ## 0.3.6
 
 - Adds `--xlsx-drawio-shapes` to write draw.io diagrams in XLSX as editable Excel shapes.
+
+## 1.0.0
+
+- Adds a Node.js API with type definitions: `convert`, `convertFile`, and `mergeFiles`.

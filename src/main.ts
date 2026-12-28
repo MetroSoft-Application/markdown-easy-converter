@@ -15,6 +15,7 @@ import { renderEpub } from './epub';
 import { renderXlsx } from './xlsx/render';
 import type { PdfDocumentInfo } from './pdfInfo';
 import { closePeleRenderer, MermaidDiagramError, renderPeleMermaid } from './runtime/peleMermaid';
+import { openPage } from './runtime/openPage';
 import { MAX_IMAGE_COUNT, MAX_MERMAID_IMAGE_BYTES, resolveMermaidImageSources } from './runtime/mermaidImages';
 import { namespaceMermaidSvg } from './shared/mermaidSvg';
 import { decodeLocalResourceSource } from './shared/resourceCheck';
@@ -39,7 +40,7 @@ import { collectMergedDocumentLinks, mergeRenderedDocuments, resolveMergedLinks,
 
 /**
  * バンドルを直接読み込むテストが自動検出の失敗を組み立てられるよう再公開する。
- * package.json に main / exports はなく、公開 API として互換性を保証しない。
+ * npmパッケージの公開 API は src/api.ts だけで、このファイルの export は互換性を保証しない。
  */
 export { PdfBrowserUnavailableError };
 /** PDF本文の圧縮によりヘッダーの文字列を生成物から検証できないため、テスト用にテンプレート生成を再公開する。 */
@@ -49,6 +50,10 @@ export { template as headerFooterTemplate };
  * 公開 API として互換性を保証しない。
  */
 export { mergeRenderedDocuments, resolveMergedLinks };
+/** 応答しないページ作成を模擬して検証できるよう、テスト用に再公開する。 */
+export { openPage };
+/** 公開 API（src/api.ts）が、YAMLなどの依存を二重に取り込まずに使うための再公開。 */
+export { normalizeTitle };
 
 /**
  * ファイル入力型CLIが受け付ける出力形式。拡張子もこの値（`.html`・`.pdf`・`.docx`・`.xlsx`・`.epub`・`.md`・`.textile`）になる。
@@ -77,8 +82,10 @@ export interface Arguments {
     inputPatterns?: readonly string[];
     /** 標準入力から本文を読むときにtrue。 */
     stdin?: boolean;
-    /** ファイルへ書かず標準出力へ出力するときにtrue。 */
+    /** ファイルへ書かず標準出力へ出力するときにtrue。`emit`があれば、標準出力の代わりに`emit`へ渡す。 */
     stdout?: boolean;
+    /** `stdout`のときの出力の受け取り先。ライブラリ（src/api.ts）が結果をメモリで受け取るために使う。省略時は標準出力。 */
+    emit?: (data: string | Buffer) => Promise<void>;
     /** 複数入力の出力先ディレクトリ。入力同士の相対位置を保つ。 */
     outDir?: string;
     /** `--title`で明示された主文書のタイトル。front matterより優先する。 */
@@ -372,7 +379,7 @@ export function parseArguments(argv: readonly string[]): Arguments | undefined {
  * @param fields - 許可するキーとその値の検証関数。
  * @returns 型とキーが検証済みの設定オブジェクト。
  */
-function validateFields(
+export function validateFields(
     name: string, value: unknown, fields: Record<string, (item: unknown) => boolean>
 ): Record<string, unknown> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${name} must be an object.`);
@@ -486,6 +493,19 @@ async function readConfig(args: Arguments, argv: readonly string[]): Promise<Arg
         if ((error as NodeJS.ErrnoException).code) throw error;
         throw new Error(`Invalid JSON configuration: ${error instanceof Error ? error.message : String(error)}`);
     }
+    return applyConfig(args, raw, base, argv);
+}
+
+/**
+ * 設定ファイルと同じ形の値を検証し、引数へ反映する。設定ファイルと、ライブラリ（src/api.ts）のオプションで共用する。
+ * @param args - 既定値またはコマンドラインの値を持つ変換要求。
+ * @param raw - 検証前の設定値。
+ * @param base - 設定内の相対パスの基準にするディレクトリ。
+ * @param argv - 設定より優先するオプションの有無を判定するコマンドライン。ライブラリでは空。
+ * @returns 設定を反映した変換要求。
+ * @throws 未知のキーや無効な値がある場合。
+ */
+export function applyConfig(args: Arguments, raw: unknown, base: string, argv: readonly string[]): Arguments {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Configuration must be a JSON object.');
     const config = raw as Record<string, unknown>;
     for (const key of Object.keys(config)) {
@@ -904,6 +924,17 @@ async function replaceOutput(
 let conversionTail: Promise<void> = Promise.resolve();
 
 /**
+ * 処理を呼び出し順に1つずつ実行する。呼び出した時点で順番が決まる。
+ * @param task - 共有するブラウザーとPeleページを使う処理。
+ * @returns `task`の結果。失敗しても、後に並ぶ処理は実行する。
+ */
+export function runExclusive<T>(task: () => Promise<T>): Promise<T> {
+    const result = conversionTail.then(task);
+    conversionTail = result.then(() => undefined, () => undefined);
+    return result;
+}
+
+/**
  * 未作成の出力でも、既存の親ディレクトリやリンク先の実パスから保存予定先を求める。
  * @param output - 検査する出力先。ファイルや末尾のディレクトリは未作成でもよい。
  * @returns シンボリックリンク・ジャンクションを解決した絶対パス。
@@ -980,9 +1011,7 @@ async function assertDistinctFiles(sources: readonly string[], outputs: readonly
  * @throws 入力または出力パスが無効な場合、または描画に失敗した場合にErrorを送出する。
  */
 export async function convert(args: Arguments): Promise<readonly string[]> {
-    const result = conversionTail.then(() => convertExclusive(args));
-    conversionTail = result.then(() => undefined, () => undefined);
-    return result;
+    return runExclusive(() => convertExclusive(args));
 }
 
 /**
@@ -1016,7 +1045,7 @@ async function writeStdout(data: string | Buffer): Promise<void> {
  * @param args - 検証済みの変換要求。
  * @returns 書き込み済みの出力パス。標準出力へ書いた場合は空。
  */
-async function convertExclusive(args: Arguments): Promise<readonly string[]> {
+export async function convertExclusive(args: Arguments): Promise<readonly string[]> {
     args.signal?.throwIfAborted();
     if (args.markdown === undefined) {
         const inputStat = await fs.stat(args.input);
@@ -1051,7 +1080,7 @@ async function convertExclusive(args: Arguments): Promise<readonly string[]> {
         context = await browser.newContext({ javaScriptEnabled: true });
         args.signal?.addEventListener('abort', abortContext, { once: true });
         args.signal?.throwIfAborted();
-        const page = await context.newPage();
+        const page = await openPage(context);
         await page.addScriptTag({ path: path.join(assetDir, 'markdown-fallback.js') });
         const markdown = stripUtf8Bom(args.markdown ?? await fs.readFile(args.input, 'utf8'));
         const metadata = extractDocumentMetadata(markdown, resolveRenderFormat(args.input, args.renderFormat), args.frontMatter);
@@ -1101,7 +1130,7 @@ async function convertExclusive(args: Arguments): Promise<readonly string[]> {
             for (const warning of result.warnings) (args.onWarning ?? console.warn)(warning);
             args.signal?.throwIfAborted();
             if (args.stdout) {
-                await writeStdout(result.bytes);
+                await (args.emit ?? writeStdout)(result.bytes);
                 return [];
             }
             await fs.mkdir(path.dirname(output), { recursive: true });
@@ -1127,7 +1156,7 @@ async function convertExclusive(args: Arguments): Promise<readonly string[]> {
             });
             args.signal?.throwIfAborted();
             if (args.stdout) {
-                await writeStdout(epub);
+                await (args.emit ?? writeStdout)(epub);
                 return [];
             }
             await fs.mkdir(path.dirname(output), { recursive: true });
@@ -1154,7 +1183,7 @@ async function convertExclusive(args: Arguments): Promise<readonly string[]> {
             });
             args.signal?.throwIfAborted();
             if (args.stdout) {
-                await writeStdout(pdf);
+                await (args.emit ?? writeStdout)(pdf);
                 return [];
             }
             await fs.mkdir(path.dirname(output), { recursive: true });
@@ -1168,7 +1197,7 @@ async function convertExclusive(args: Arguments): Promise<readonly string[]> {
             frontMatter: args.frontMatter,
             customCss: args.customCss,
             imagePolicy,
-            emit: args.stdout ? writeStdout : undefined,
+            emit: args.stdout ? args.emit ?? writeStdout : undefined,
             options: {
                 ...(args.htmlOptions ?? DEFAULT_HTML_EXPORT_OPTIONS),
                 embedImages: args.embedImages,
@@ -1371,7 +1400,7 @@ async function convertSyntaxFile(args: Arguments, syntax: SyntaxConversion, outp
     }
     const text = bom + converted;
     if (args.stdout) {
-        await writeStdout(text);
+        await (args.emit ?? writeStdout)(text);
         return [];
     }
     await fs.mkdir(path.dirname(output), { recursive: true });
@@ -1410,9 +1439,7 @@ type MergeWarning = (input: string | undefined, message: string) => void;
  * @returns 書き込んだ出力パス。標準出力へ書いた場合は空。
  */
 function convertMerged(args: Arguments, inputs: readonly string[], warn: MergeWarning): Promise<readonly string[]> {
-    const result = conversionTail.then(() => convertMergedExclusive(args, inputs, warn));
-    conversionTail = result.then(() => undefined, () => undefined);
-    return result;
+    return runExclusive(() => convertMergedExclusive(args, inputs, warn));
 }
 
 /**
@@ -1429,7 +1456,7 @@ function convertMerged(args: Arguments, inputs: readonly string[], warn: MergeWa
  * @returns 書き込んだ出力パス。標準出力へ書いた場合は空。
  * @throws 入力文書に起因する失敗は`MergeDocumentError`、出力先の衝突・PDF/DOCX生成の失敗は元の例外。
  */
-async function convertMergedExclusive(
+export async function convertMergedExclusive(
     args: Arguments, inputs: readonly string[], warn: MergeWarning
 ): Promise<readonly string[]> {
     args.signal?.throwIfAborted();
@@ -1458,7 +1485,7 @@ async function convertMergedExclusive(
         context = await browser.newContext({ javaScriptEnabled: true });
         args.signal?.addEventListener('abort', abortContext, { once: true });
         args.signal?.throwIfAborted();
-        const page = await context.newPage();
+        const page = await openPage(context);
         await page.addScriptTag({ path: path.join(assetDir, 'markdown-fallback.js') });
         const documents: MergedDocumentInput[] = [];
         let pdfOptions: PdfOptions | undefined;
@@ -1550,7 +1577,7 @@ async function convertMergedExclusive(
         }
         args.signal?.throwIfAborted();
         if (args.stdout || !output) {
-            await writeStdout(bytes);
+            await (args.emit ?? writeStdout)(bytes);
             return [];
         }
         await fs.mkdir(path.dirname(output), { recursive: true });
@@ -1565,7 +1592,7 @@ async function convertMergedExclusive(
 }
 
 /** 変換で共有するMermaid描画ページとブラウザーを閉じる。未起動の場合は何もしない。 */
-async function closeConversionResources(): Promise<void> {
+export async function closeConversionResources(): Promise<void> {
     await closePeleRenderer();
     await closePdfBrowser();
 }
@@ -1597,11 +1624,12 @@ function firstErrorLine(error: unknown): string {
  * ブラウザー自動検出の失敗では、インストール済みでも起動できない場合 (Linux の依存ライブラリ不足など) を
  * 利用者が判別できるよう、案内に続けて Edge / Chrome それぞれの失敗理由を 1 行ずつ添える。
  * @param error - convert などから伝わった例外。
+ * @param browserMessage - ブラウザーの自動検出に失敗したときの案内。省略時は CLI のオプションの案内。
  * @returns ブラウザー自動検出の失敗は CLI 向けの案内と原因、それ以外は例外の message (Error 以外は文字列化した値)。
  */
-export function formatCliError(error: unknown): string {
+export function formatCliError(error: unknown, browserMessage = CLI_BROWSER_UNAVAILABLE_MESSAGE): string {
     if (error instanceof PdfBrowserUnavailableError) {
-        return `${CLI_BROWSER_UNAVAILABLE_MESSAGE}\n  Edge: ${firstErrorLine(error.edgeError)}`
+        return `${browserMessage}\n  Edge: ${firstErrorLine(error.edgeError)}`
             + `\n  Chrome: ${firstErrorLine(error.chromeError)}`;
     }
     return error instanceof Error ? error.message : String(error);
@@ -1684,7 +1712,7 @@ async function readStdin(signal: AbortSignal): Promise<string> {
  * @returns 連結したCSS。指定がなければundefined。
  * @throws ファイルを読めない場合はファイルシステムのエラーを伝播する。
  */
-async function readCustomCss(cssPaths: readonly string[] | undefined): Promise<string | undefined> {
+export async function readCustomCss(cssPaths: readonly string[] | undefined): Promise<string | undefined> {
     if (!cssPaths?.length) return undefined;
     const sheets = await Promise.all(cssPaths.map(async (file) => stripUtf8Bom(await fs.readFile(file, 'utf8'))));
     return sheets.join('\n');
@@ -1708,6 +1736,16 @@ function assertInputCombination(args: Arguments, inputs: readonly string[]): voi
 }
 
 /**
+ * 同じ文書を指す入力を、最初の指定だけにする。
+ * @param inputs - 入力の絶対パス。
+ * @returns 重複を除いた入力（元の順）。
+ */
+export function uniqueInputs(inputs: readonly string[]): string[] {
+    const seen = new Set<string>();
+    return inputs.filter((input) => !seen.has(watchKey(input)) && Boolean(seen.add(watchKey(input))));
+}
+
+/**
  * 全入力を順に変換する。1件が失敗しても残りを続け、結果を入力ごとに記録する。
  * ブラウザーの起動は変換より桁違いに遅いため、全件で再利用する。
  * 失敗後は、壊れた状態のブラウザーを次の入力へ持ち越さないよう作り直す。
@@ -1728,11 +1766,7 @@ async function convertAll(
     const allInputs = watch?.inputs ?? inputs;
     // 結合では変わった入力だけでなく全入力から作り直す（1件だけでは結合結果を作れないため）。
     // Windowsでは大文字と小文字だけが違う指定（A.md と a.md）も同じ文書のため、最初の指定だけを結合する。
-    if (args.merge) {
-        const seen = new Set<string>();
-        const unique = allInputs.filter((input) => !seen.has(watchKey(input)) && Boolean(seen.add(watchKey(input))));
-        return convertMergedAll(args, unique, signal, records, watch);
-    }
+    if (args.merge) return convertMergedAll(args, uniqueInputs(allInputs), signal, records, watch);
     const batch = allInputs.length > 1;
     const extension = '.' + args.format;
     const base = args.outDir ? commonDirectory(bases) : undefined;

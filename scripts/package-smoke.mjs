@@ -85,7 +85,7 @@ function inspectPack(pack, metadata) {
   const files = new Set(pack.files.map((file) => file.path));
   for (const required of [
     'package.json', 'README.md', 'LICENSE.md', 'browsers.json',
-    'dist/mve-convert.cjs', 'dist/print-assets.css', 'dist/pele-render-worker.js',
+    'dist/mve-convert.cjs', 'dist/api.cjs', 'dist/api.d.cts', 'dist/print-assets.css', 'dist/pele-render-worker.js',
     'dist/markdown-fallback.js', 'dist/output-replacements.js', 'dist/docx-extract.js', 'dist/syntax-conversion.cjs',
     'dist/third-party-licenses/README.md',
   ]) assert.ok(files.has(required), `missing package file: ${required}`);
@@ -209,6 +209,32 @@ async function main() {
     await runCli(cli, [source, '--format', 'textile', '--output', textile, '--no-config']);
     assert.match(await readFile(textile, 'utf8'), /^h1\. Package smoke/);
 
+    // ライブラリとして、導入先からパッケージ名で import / require でき、型定義だけで型検査が通ることを確かめる。
+    // 型検査は @types/node のない導入先を想定し、型定義の誤りを見逃さないよう skipLibCheck を使わない。
+    await writeFile(path.join(project, 'use.mjs'), `import { createRequire } from 'node:module';
+import { convert } from '@metrosoft/markdown-easy-converter';
+const required = createRequire(import.meta.url)('@metrosoft/markdown-easy-converter');
+if (required.convert !== convert) throw new Error('import and require differ');
+const { data } = await convert('# Library', { format: 'pdf', browserPath: process.argv[2], rendering: { browserTimeout: 30 } });
+process.stdout.write(Buffer.from(data).toString('latin1', 0, 5));
+`);
+    assert.equal(await runCli(path.join(project, 'use.mjs'), [browser]), '%PDF-');
+    await writeFile(path.join(project, 'use.mts'), `import { convert, convertFile, mergeFiles, closeBrowser } from '@metrosoft/markdown-easy-converter';
+const text: string = (await convert('a', { format: 'html', html: { embedImages: true } })).data;
+const bytes_ = (await convert('a', { format: 'pdf', pdf: { format: 'A5', margins: { top: 5 } } })).data;
+const bytes: Uint8Array = bytes_;
+new Response(bytes_).body; new Blob([bytes_]);
+const files: string[] = (await convertFile('a.md', { format: 'docx', output: 'a.docx', force: true })).outputs;
+await mergeFiles(['a.md'], { format: 'epub', output: 'a.epub' });
+await closeBrowser();
+// @ts-expect-error 結合は PDF・DOCX・EPUB だけに対応する。
+await mergeFiles(['a.md'], { format: 'html', output: 'a.html' });
+export { text, bytes, files };
+`);
+    await execute(process.execPath, [path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit', '--strict',
+      '--module', 'NodeNext', '--target', 'ES2022', '--types', '', 'use.mts'], { cwd: project, timeout: 120_000 })
+      .catch((error) => { throw new Error(`type check of the library failed:\n${error.stdout}${error.stderr}`); });
+
     console.log(JSON.stringify({
       package: `${metadata.name}@${metadata.version}`,
       node: process.version,
@@ -221,7 +247,7 @@ async function main() {
       largestFiles: [...packed.files].sort((left, right) => right.size - left.size)
         .slice(0, 3).map((file) => ({ path: file.path, bytes: file.size })),
       runtimeDependencies: Object.keys(installedMetadata.dependencies ?? {}),
-      installedCli: 'linked HTML with an embedded image and outline, output protection, PDF and Marp PDF without runtime dependencies, Markdown to Textile, version, bin shim',
+      installedCli: 'linked HTML with an embedded image and outline, output protection, PDF and Marp PDF without runtime dependencies, Markdown to Textile, version, bin shim, library import / require / types',
     }, null, 2));
   } finally {
     await removeTemporaryDirectory(temporary);

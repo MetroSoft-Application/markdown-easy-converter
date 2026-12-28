@@ -2,6 +2,7 @@
 
 `mve-convert` converts Markdown and Textile to HTML, PDF, editable Word (DOCX), an Excel grid sheet (XLSX), or EPUB.\
 It also rewrites Markdown and Textile syntax.\
+Use it from the command line or as a [Node.js library](#library).\
 Input files are never modified.
 
 - Rich content: tables, footnotes, highlighted code, KaTeX math, and Mermaid diagrams.
@@ -438,6 +439,61 @@ With `--json`, it contains one JSON object:
 A failed or interrupted input also has an `error` string.\
 If no conversion started, for example because of invalid arguments, the object has a top-level `error` string instead.\
 Warnings are written to stderr in both modes.
+
+## Library
+
+The package can also be used from Node.js, with `import` or `require`.\
+Type definitions are included and require TypeScript 5.7 or later.
+
+```sh
+npm install @metrosoft/markdown-easy-converter
+```
+
+```js
+import { writeFile } from 'node:fs/promises';
+import { convert, convertFile, mergeFiles } from '@metrosoft/markdown-easy-converter';
+
+// String in, data out
+const { data, warnings } = await convert('# Hello', { format: 'pdf' });
+await writeFile('hello.pdf', data);
+
+// File in, file out
+await convertFile('document.md', { format: 'docx', output: 'dist/document.docx', force: true });
+
+// Several files in, one file out
+await mergeFiles(['01.md', '02.md'], { format: 'epub', output: 'guide.epub' });
+```
+
+| Function | Result |
+| --- | --- |
+| `convert(source, options)` | `{ data, warnings }`.<br>`data` is a string for `html`, `md`, and `textile`, and a `Uint8Array` for the other formats. |
+| `convertFile(input, options)` | `{ outputs, warnings }`.<br>`outputs` lists the written files. |
+| `mergeFiles(inputs, options)` | `{ outputs, warnings }`. |
+| `closeBrowser()` | Closes the browser left open by `keepBrowserOpen`. |
+
+| Option | Description |
+| --- | --- |
+| `format` | Required. Same values as `--format`. `mergeFiles` accepts `pdf`, `docx`, and `epub`. |
+| `output`, `force` | `convertFile` and `mergeFiles` only. Same as `-o` and `--force`. `output` is required for `mergeFiles`. |
+| `baseDir` | `convert` only. Directory for relative links and images. Default: the current directory. |
+| `title` | Same as `--title`. |
+| `xlsxDrawioShapes` | `convert` and `convertFile` only. Same as `--xlsx-drawio-shapes`. |
+| `rendering`, `html`, `pdf`, `browserPath`, `workspaceRoot` | Same keys and values as the [configuration file](#configuration-file). |
+| `signal` | `AbortSignal` that cancels the conversion. The promise rejects with its reason. |
+| `keepBrowserOpen` | Keep the browser open for the next call. Default: `false`. |
+
+- Relative paths are resolved from the current directory. `mve-convert.json` is not read, and wildcards are not expanded.
+- `convert` reads the source as Markdown.\
+  For Textile source, including `format: 'md'`, set `rendering: { renderFormat: 'textile' }`.
+- Invalid options reject the promise with a `TypeError`, and failed conversions with another `Error`. Warnings are returned, not printed.
+- Conversions run one at a time, in the order they were called.
+- For many conversions, set `keepBrowserOpen: true` and call `closeBrowser()` at the end. Otherwise the process does not exit.\
+  The open browser is reused even if a later call has a different `browserPath`.
+- While a browser is open, SIGTERM and SIGHUP close it but do not end the process. Handle these signals in a server.
+- For untrusted documents, set `rendering: { restrictLocalFiles: true }` and point `workspaceRoot` to a directory without private files.\
+  Its default is the input directory, or `baseDir` for `convert`.\
+  Network requests are not blocked: a document can load images from any address that the machine can reach.
+- When bundling your application, keep this package external. It loads files from its own directory.
 
 ## Troubleshooting
 

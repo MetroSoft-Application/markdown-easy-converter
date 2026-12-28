@@ -1,7 +1,7 @@
 {
   "name": "@metrosoft/markdown-easy-converter",
-  "version": "0.3.6",
-  "description": "CLI for converting Markdown, Textile, and Marp documents to HTML, PDF, DOCX, EPUB, and XLSX",
+  "version": "1.0.0",
+  "description": "CLI and Node.js library for converting Markdown, Textile, and Marp documents to HTML, PDF, DOCX, EPUB, and XLSX",
   "keywords": [
     "markdown",
     "textile",
@@ -26,11 +26,22 @@
   "publishConfig": {
     "access": "public"
   },
+  "main": "./dist/api.cjs",
+  "types": "./dist/api.d.cts",
+  "exports": {
+    ".": {
+      "types": "./dist/api.d.cts",
+      "default": "./dist/api.cjs"
+    },
+    "./package.json": "./package.json"
+  },
   "bin": {
     "mve-convert": "dist/mve-convert.cjs"
   },
   "files": [
     "dist/mve-convert.cjs",
+    "dist/api.cjs",
+    "dist/api.d.cts",
     "dist/print-assets.css",
     "dist/pele-render-worker.js",
     "dist/markdown-fallback.js",
@@ -65,7 +76,7 @@
     "prepack": "npm run build",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && npm run test:run",
-    "test:run": "node --test test/cli.test.mjs test/html.test.mjs test/pdf.test.mjs test/docx.test.mjs test/epub.test.mjs test/merge.test.mjs test/print-assets.test.mjs test/syntax-conversion.test.mjs && node --test test/xlsx.test.mjs",
+    "test:run": "node --test test/api.test.mjs test/cli.test.mjs test/html.test.mjs test/pdf.test.mjs test/docx.test.mjs test/epub.test.mjs test/merge.test.mjs test/print-assets.test.mjs test/syntax-conversion.test.mjs && node --test test/xlsx.test.mjs",
     "test:package": "node scripts/package-smoke.mjs"
   }
 }

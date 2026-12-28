@@ -1,6 +1,6 @@
 /**
  * @fileoverview src/ の変換ソースから、配布する Node.js CLI と描画資産を dist/ へビルドする。
- * CLI 本体、埋め込みフォント付き CSS、Markdown レンダラー、Mermaid ワーカー、置換ワーカーを生成し、
+ * CLI 本体、ライブラリの入口と型定義、埋め込みフォント付き CSS、Markdown レンダラー、Mermaid ワーカー、置換ワーカーを生成し、
  * 同梱した依存のライセンス原文を dist/third-party-licenses/ へ複製する。
  */
 import * as esbuild from 'esbuild';
@@ -118,6 +118,25 @@ buildResults.push(await esbuild.build({
   metafile: true,
   logLevel: 'info'
 }));
+/**
+ * ライブラリの入口。CLI 本体（約 15 MB）を二重に配布せず、変換の直列化とブラウザーの共有状態も1つに保つため、
+ * ./main は取り込まずに実行時に dist/mve-convert.cjs を読み込む。
+ */
+buildResults.push(await esbuild.build({
+  entryPoints: [path.join(srcdir, 'api.ts')],
+  outfile: path.join(outdir, 'api.cjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+  metafile: true,
+  plugins: [{
+    name: 'external-cli',
+    setup: (build) => build.onResolve({ filter: /^\.\/main$/ }, () => ({ path: './mve-convert.cjs', external: true })),
+  }],
+  logLevel: 'info'
+}));
+await copyFile(path.join(srcdir, 'api.d.cts'), path.join(outdir, 'api.d.cts'));
 await chmod(path.join(outdir, 'mve-convert.cjs'), 0o755);
 await writeThirdPartyLicenses(buildResults.flatMap((result) => Object.keys(result.metafile.inputs)));
 console.log('CLI built: dist/mve-convert.cjs');
