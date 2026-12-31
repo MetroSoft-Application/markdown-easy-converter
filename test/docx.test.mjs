@@ -10,7 +10,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { chromium } from 'playwright-core';
-import { browserPath, concurrency, needsBrowser, onePixelPng, readZip, run, withDirectory, writeFiles } from './helpers.mjs';
+import { browserPath, concurrency, needsBrowser, onePixelPng, readZip, run, runWithoutBrowser, withDirectory, writeFiles } from './helpers.mjs';
 
 /**
  * XMLの各パーツが整形式であることを、ブラウザーのXMLパーサーで確かめる。Wordは不正なXMLを開けない。
@@ -31,7 +31,216 @@ async function assertWellFormed(packages) {
   }
 }
 
+/**
+ * 1ページのdraw.ioのSVG（ルートのcontent属性に図を持つ）を作る。
+ * @param {string} cells - mxCell要素の並び。
+ * @returns {string} SVG文書（400x200）。
+ */
+function drawioSvg(cells) {
+  const file = `<mxfile><diagram id="p"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel></diagram></mxfile>`;
+  const content = file.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200" content="${content}"><rect width="400" height="200" fill="#ccddee"/></svg>`;
+}
+
+/** 頂点のmxCellを作る。 */
+const vertex = (id, value, style, x, y, width, height) => `<mxCell id="${id}" value="${value}" style="${style}" vertex="1" parent="1">`
+  + `<mxGeometry x="${x}" y="${y}" width="${width}" height="${height}" as="geometry"/></mxCell>`;
+
 describe('docx', { concurrency }, () => {
+  /** --docx-drawio-shapes は DOCX だけの指定。ほかの形式と併用すると描画前に拒否する。 */
+  test('--docx-drawio-shapes is rejected for other formats', async () => {
+    await withDirectory(async (directory) => {
+      await writeFiles(directory, { 'a.md': 'a' });
+      for (const format of ['pdf', 'xlsx', 'html']) {
+        const result = await runWithoutBrowser(['a.md', '--format', format, '--docx-drawio-shapes'], { cwd: directory });
+        assert.equal(result.code, 2, format);
+        assert.match(result.stderr, /Invalid --docx-drawio-shapes: it supports --format docx only\./);
+      }
+    });
+  });
+
+  /**
+   * --docx-drawio-shapes で、draw.ioの図をWordの描画キャンバスの図形にする。
+   * canvas: 画像と同じ大きさの行内のキャンバスで、画像を代替（Fallback）に残すこと。IDがパッケージ内で重複しないこと。
+   * shapes: 色・文字・コネクタの接続先。文字の段落が本文の行間を引き継がないこと。
+   * fit: Wordは枠からはみ出た文字を隠すため、収まらない文字を別の文字枠へ移すこと。背景付きのラベルは背景とまとめること。
+   *   左へ90度回した文字は縦書き（vert270）にすること。
+   * fallback: 普通のSVG・壊れた図・脚注の中の図は画像のまま（後の2つは警告）。
+   * merge: --merge でも図形になること。compat: 指定しなければ図形も名前空間も出さないこと。
+   */
+  test('--docx-drawio-shapes writes draw.io diagrams as editable Word shapes', needsBrowser, async () => {
+    await withDirectory(async (directory) => {
+      const cells = vertex('a', 'Box &amp; A', 'whiteSpace=wrap;fillColor=#ffcc00;', 0, 0, 120, 60)
+        + vertex('b', 'B', 'whiteSpace=wrap;', 280, 0, 120, 60)
+        + '<mxCell id="e" value="" style="endArrow=block;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="a" target="b"><mxGeometry relative="1" as="geometry"/></mxCell>'
+        + vertex('d', 'とても長いひし形の文字', 'rhombus;whiteSpace=wrap;', 0, 100, 140, 40)
+        + vertex('l', 'ラベル文字', 'text;labelBackgroundColor=#ffffff;fillColor=#ffffff;', 180, 110, 56, 20)
+        + vertex('v', '縦の題', 'text;rotation=-90;', 300, 120, 60, 20);
+      await writeFiles(directory, {
+        'flow.drawio.svg': drawioSvg(cells),
+        'plain.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>',
+        'broken.drawio.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" content="&lt;mxfile&gt;&lt;diagram&gt;!!!&lt;/diagram&gt;&lt;/mxfile&gt;"><rect width="20" height="20"/></svg>',
+        'a.md': '![図 "1"](flow.drawio.svg)\n\n| 表 |\n| --- |\n| ![図2](flow.drawio.svg) |\n\n![普通](plain.svg)\n\n![壊れた図](broken.drawio.svg)\n\n注<sup class="footnote-ref"><a href="#fx">1</a></sup>\n\n<ol><li id="fx">脚注 <img src="flow.drawio.svg" alt="脚注の図"></li></ol>\n',
+        'b.md': '# B\n'
+      });
+      const [shapes, pictures, merged] = await Promise.all([
+        run(['a.md', '-o', 'shapes.docx', '--docx-drawio-shapes', '--json'], { cwd: directory }),
+        run(['a.md', '-o', 'pictures.docx', '--json'], { cwd: directory }),
+        run(['b.md', 'a.md', '--merge', '-o', 'merged.docx', '--docx-drawio-shapes', '--json'], { cwd: directory })
+      ]);
+      for (const result of [shapes, pictures, merged]) assert.equal(result.code, 0, result.stderr);
+      const [parts, before, mergedParts] = await Promise.all(['shapes.docx', 'pictures.docx', 'merged.docx']
+        .map(async (name) => readZip(await readFile(path.join(directory, name)))));
+      await assertWellFormed([parts, before, mergedParts]);
+      const { warnings } = JSON.parse(shapes.stdout).results[0];
+      assert.equal(warnings.length, 2, warnings.join('\n'));
+      assert.match(warnings[0], /could not be converted to Word shapes and was placed as a picture .*壊れた図/);
+      assert.match(warnings[1], /in a footnote was placed as a picture.*脚注の図/);
+
+      const document = parts.get('word/document.xml').toString('utf8');
+      const choices = document.match(/<mc:Choice Requires="wpc">.*?<\/mc:Choice><mc:Fallback>.*?<\/mc:Fallback>/g);
+      // 段落・表のセルの図と、生HTMLの脚注の一覧（本文にも残る）の図。
+      assert.equal(choices.length, 3);
+      const extents = choices[0].match(/<wp:extent [^>]*>/g);
+      assert.equal(extents.length, 2);
+      assert.equal(extents[0], extents[1]);
+      assert.match(choices[0], /<wp:docPr id="\d+" name="draw\.io 1" descr="図 &quot;1&quot;"\/>/);
+      assert.match(choices[0], /<mc:Fallback><w:drawing>.*<a:blip r:embed="rId\d+"\/>/);
+      // 代替の画像は、キャンバスと同じ図のため同じIDを使う。それ以外のIDは重複しない。
+      const ids = [...document.replace(/<mc:Fallback>.*?<\/mc:Fallback>/g, '').matchAll(/<(?:wp:docPr|wps:cNvPr|wpg:cNvPr) id="(\d+)"/g)].map((match) => match[1]);
+      assert.equal(new Set(ids).size, ids.length);
+
+      const elements = choices[0].match(/<wps:wsp>.*?<\/wps:wsp>/g);
+      const withText = (text) => elements.find((xml) => xml.includes(`>${text}</w:t>`));
+      const idOf = (xml) => /<wps:cNvPr id="(\d+)"/.exec(xml)[1];
+      const boxA = withText('Box &amp; A');
+      assert.match(boxA, /<a:srgbClr val="FFCC00"\/>/);
+      assert.match(boxA, /<w:spacing w:before="0" w:after="0" w:line="\d+" w:lineRule="exact"\/>/);
+      const connector = elements.find((xml) => xml.includes('<wps:cNvCnPr>'));
+      assert.ok(connector.includes(`<a:stCxn id="${idOf(boxA)}" idx="3"/><a:endCxn id="${idOf(withText('B'))}" idx="1"/>`), connector);
+      assert.match(connector, /<a:tailEnd type="triangle"/);
+
+      const diamond = elements.find((xml) => xml.includes('prst="diamond"'));
+      assert.doesNotMatch(diamond, /<wps:txbx>/);
+      assert.match(withText('とても長いひし形の文字'), /<wps:cNvSpPr txBox="1"\/>/);
+      const label = /<wpg:wgp>.*?<\/wpg:wgp>/.exec(choices[0])[0];
+      assert.match(label, /<a:srgbClr val="FFFFFF"\/>.*ラベル文字/);
+      assert.match(withText('縦の題'), /<a:xfrm><a:off.*vert="vert270"/);
+
+      assert.doesNotMatch(parts.get('word/footnotes.xml').toString('utf8'), /wpc:/);
+      assert.match(parts.get('word/footnotes.xml').toString('utf8'), /<pic:pic>/);
+      assert.equal(mergedParts.get('word/document.xml').toString('utf8').match(/<wpc:wpc>/g).length, 3);
+      assert.doesNotMatch(before.get('word/document.xml').toString('utf8'), /wpc|AlternateContent/);
+      assert.deepEqual(JSON.parse(pictures.stdout).results[0].warnings, []);
+    });
+  });
+
+  /**
+   * --docx-drawio-shapes の境界条件。
+   * align: 枠より長い文字を広げた文字枠へ移すとき、回転・縦書きでも揃えている辺が動かないこと。
+   * extreme: 極端な文字サイズの図は、範囲外の値を書かずに画像へ戻して警告すること。行数の多い図で変換全体が失敗しないこと。
+   *   縦書きは、Writerが1字ごとに行の高さぶん進むため、文字サイズの1.2倍 × 字数より長い枠にすること。
+   * inline: 図は小さくても独立した段落に分け、行内（wp:inline）ではなく段落を基準に置くこと（行内だとWriterで1つずつ編集できない）。
+   *   その段落の行の高さを図の高さにして場所を確保すること。見出しは文字全体が1つの見出しのまま残ること。
+   *   リスト・引用・表のセルでは、番号が重複せず、字下げと縦線を引き継ぐこと。
+   * breaks: 図の前後の改行（<br>）を図の段落に残さないこと（残すと、図の高さの行が増えて後の内容がページの外へ出る）。
+   * tall: Wordの行の高さの上限を超える図は、後の内容と重ならないよう画像に戻して警告すること。
+   */
+  test('--docx-drawio-shapes keeps text anchored, survives extreme values, and gives diagrams their own paragraphs', needsBrowser, async () => {
+    await withDirectory(async (directory) => {
+      const box = vertex('a', 'A', '', 0, 0, 40, 20);
+      await writeFiles(directory, {
+        // 90度回した図形の左揃え: 文字の先頭の辺は、図形の上の辺（y=20）にある。横向きのレーンの左揃え: 先頭は下の辺（y=120）。
+        'align.drawio.svg': drawioSvg(vertex('r', 'LongLongLongText', 'rotation=90;align=left;fillColor=#ffffff;', 0, 40, 60, 20)
+          + vertex('s', 'LongLongLongLongTitle', 'swimlane;horizontal=0;align=left;', 200, 80, 100, 40)
+          + vertex('q', '縦書きの長い題', 'text;rotation=-90;', 300, 80, 60, 20)),
+        'huge.drawio.svg': drawioSvg(vertex('h', 'A', 'whiteSpace=wrap;fontSize=1e300;', 0, 0, 100, 50)),
+        'lines.drawio.svg': drawioSvg(vertex('m', 'x\n'.repeat(150_000).replaceAll('\n', '&#10;'), '', 0, 0, 100, 50)),
+        'small.drawio.svg': drawioSvg(box).replace('width="400" height="200"', 'width="80" height="40"'),
+        'wide.drawio.svg': drawioSvg(box).replace('width="400" height="200"', 'width="600" height="300"'),
+        'align.md': '![揃え](align.drawio.svg)\n',
+        'extreme.md': '![巨大](huge.drawio.svg)\n\n![多い行](lines.drawio.svg)\n',
+        'middle.drawio.svg': drawioSvg(box).replace('width="400" height="200"', 'width="200" height="100"'),
+        'inline.md': ['# 見出し ![広い](wide.drawio.svg) 後', '', '本文 ![小さい](small.drawio.svg) 続き', '',
+          '## ![先頭](wide.drawio.svg) 図が先頭', '', '# 受注管理システムの全体構成と処理の流れ ![中](middle.drawio.svg)', '',
+          '1. 項目 ![リスト](wide.drawio.svg) 項目の後', '', '> 引用 ![引用図](wide.drawio.svg) 引用の後', '',
+          '| 表 |', '| --- |', '| セル ![セル図](small.drawio.svg) セルの後 |', ''].join('\n')
+      });
+      await writeFiles(directory, {
+        'breaks.md': '<br>![前](small.drawio.svg)\n\n![後](small.drawio.svg)<br>\n\n| 表 |\n| --- |\n| <br>![表](small.drawio.svg)<br> |\n',
+        'tall.drawio.svg': drawioSvg(box).replace('width="400" height="200"', 'width="1200" height="2400"'),
+        'tall.md': '---\nmve-convert:\n  pdf:\n    format: A0\n---\n\n![高い](tall.drawio.svg)\n'
+      });
+      const result = await run(['align.md', 'extreme.md', 'inline.md', 'breaks.md', 'tall.md', '--format', 'docx', '--docx-drawio-shapes', '--json'], { cwd: directory });
+      assert.equal(result.code, 0, result.stderr);
+      const [align, extreme, inline, breaks, tall] = await Promise.all(['align', 'extreme', 'inline', 'breaks', 'tall']
+        .map(async (name) => (await readZip(await readFile(path.join(directory, `${name}.docx`)))).get('word/document.xml').toString('utf8')));
+      const { results } = JSON.parse(result.stdout);
+
+      /** 文字を含む図形の枠（モデル座標のピクセル。図は等倍で置かれる）。 */
+      const boxOf = (text) => {
+        const xml = align.match(/<wps:wsp>.*?<\/wps:wsp>/g).find((item) => item.includes(`>${text}<`));
+        const [, x, y, width, height] = /<a:off x="(-?\d+)" y="(-?\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/.exec(xml).map((value) => Number(value) / 9525);
+        return { x, y, width, height };
+      };
+      assert.ok(boxOf('縦書きの長い題').height >= 7 * 11 * 1.2, 'vertical text has room for one line per character');
+      const rotated = boxOf('LongLongLongText');
+      const lane = boxOf('LongLongLongLongTitle');
+      // 図の範囲は表示範囲の中央に置かれるため、位置は図形どうしの差で比べる。90度回した枠の先頭の辺は「中心のy - 幅/2」。
+      const start = rotated.y + rotated.height / 2 - rotated.width / 2;
+      assert.ok(rotated.width > 60 && lane.height > 40, 'the text boxes are enlarged');
+      // 回転した図形の先頭の辺（y=20）と、レーンの下の辺（y=120）の差は100。
+      assert.ok(Math.abs(lane.y + lane.height - start - 100) < 0.1, `${lane.y + lane.height} - ${start}`);
+
+      assert.ok(results[1].warnings.length >= 1);
+      assert.match(results[1].warnings[0], /could not be converted to Word shapes and was placed as a picture .*巨大/);
+      assert.doesNotMatch(extreme, /="-?\d+(?:\.\d+)?e\+/);
+      assert.match(extreme, /<pic:pic>/);
+
+      assert.equal(breaks.match(/<wpc:wpc>/g).length, 3);
+      assert.doesNotMatch(breaks.replace(/<mc:AlternateContent>.*?<\/mc:AlternateContent>/g, ''), /<w:br\/>/);
+      assert.match(results[4].warnings[0], /placed as a picture \(it is taller than 55\.8 cm.*高い/);
+      assert.doesNotMatch(tall, /<wpc:wpc>/);
+
+      const paragraphs = inline.match(/<w:p>(?:(?!<w:p>).)*?<wpc:wpc>.*?<\/mc:AlternateContent><\/w:r>.*?<\/w:p>|<w:p>.*?<\/w:p>/g);
+      const wide = paragraphs.find((xml) => xml.includes('descr="広い"'));
+      assert.doesNotMatch(wide, /Heading1|>見出し|bookmarkStart/);
+      /** 段落の文字だけをつなげる（図の中の文字と、表示に影響しない末尾の空白を除く）。 */
+      const textOf = (xml) => [...xml.replace(/<mc:AlternateContent>.*?<\/mc:AlternateContent>/g, '').matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((match) => match[1]).join('').trimEnd();
+      const headings = paragraphs.filter((xml) => /<w:pStyle w:val="Heading\d"\/>/.test(xml));
+      assert.deepEqual(headings.map(textOf), ['見出し 後', '図が先頭', '受注管理システムの全体構成と処理の流れ']);
+      for (const heading of headings) {
+        assert.match(heading, /<w:bookmarkStart /);
+        assert.doesNotMatch(heading, /<wpc:wpc>/);
+      }
+      const around = (name) => {
+        const index = paragraphs.findIndex((xml) => xml.includes(`descr="${name}"`));
+        return paragraphs.slice(index - 1, index + 2);
+      };
+      const list = around('リスト');
+      assert.deepEqual(list.map(textOf), ['項目', '', '項目の後']);
+      assert.deepEqual(list.map((xml) => xml.includes('<w:numPr>')), [true, false, false]);
+      assert.equal(new Set(list.map((xml) => /<w:ind w:left="(\d+)"/.exec(xml)[1])).size, 1);
+      const quote = around('引用図');
+      assert.deepEqual(quote.map(textOf), ['引用', '', '引用の後']);
+      for (const xml of quote) assert.match(xml, /<w:pBdr><w:left /);
+      assert.deepEqual(around('セル図').map(textOf), ['セル', '', 'セルの後']);
+      assert.deepEqual(around('小さい').map(textOf), ['本文', '', '続き']);
+      const diagrams = paragraphs.filter((xml) => xml.includes('<wpc:wpc>'));
+      assert.equal(diagrams.length, 7);
+      for (const xml of diagrams) {
+        const choice = /<mc:Choice Requires="wpc">.*?<\/mc:Choice>/.exec(xml)[0];
+        assert.doesNotMatch(choice, /<wp:inline/);
+        assert.match(choice, /<wp:anchor [^>]*><wp:simplePos [^>]*><wp:positionH relativeFrom="column">.*<wp:wrapNone\/>/);
+        const height = Number(/<wp:extent cx="\d+" cy="(\d+)"/.exec(choice)[1]);
+        assert.equal(Number(/<w:spacing w:line="(\d+)" w:lineRule="exact"\/>/.exec(xml.replace(choice, ''))[1]), Math.ceil(height / 635));
+        // 図の左端は、段落の字下げに合わせる。
+        const indent = Number(/<w:ind w:left="(\d+)"/.exec(xml.replace(choice, ''))?.[1] ?? 0);
+        assert.ok(Math.abs(Number(/<wp:posOffset>(-?\d+)/.exec(choice)[1]) - indent * 635) <= 635);
+      }
+    });
+  });
+
   /**
    * 5つの文書を1回の一括変換で DOCX にし、それぞれの構造を確かめる。全文書に、PDF と共有する設定（A5横・余白・ヘッダー/フッター・出力置換）、
    * 利用者の CSS（h2 の色と文字サイズ）、--restrict-local-files を付ける（各確認と干渉しない）。同じ設定で settings を標準出力へ書く

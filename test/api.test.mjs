@@ -105,6 +105,26 @@ describe('library API', () => {
     assert.ok(document.indexOf('Beta') < document.indexOf('Alpha'));
   }));
 
+  /** docxDrawioShapes が3つの関数すべてで効き、省略時は画像のままになること。 */
+  test('docxDrawioShapes writes draw.io diagrams as Word shapes', needsBrowser, async () => withDirectory(async (directory) => {
+    const cells = '<mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="a" value="A" vertex="1" parent="1"><mxGeometry width="80" height="40" as="geometry"/></mxCell>';
+    const content = `<mxfile><diagram><mxGraphModel><root>${cells}</root></mxGraphModel></diagram></mxfile>`
+      .replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+    await writeFiles(directory, {
+      'a.md': '![A](a.drawio.svg)\n',
+      'a.drawio.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40" content="${content}"><rect width="80" height="40"/></svg>`
+    });
+    const input = path.join(directory, 'a.md');
+    const [file, merged] = ['file.docx', 'merged.docx'].map((name) => path.join(directory, name));
+    const options = { ...browser, format: 'docx', docxDrawioShapes: true };
+    const { data } = await convert('![A](a.drawio.svg)\n', { ...options, baseDir: directory });
+    const plain = await convert('![A](a.drawio.svg)\n', { ...browser, format: 'docx', baseDir: directory });
+    await convertFile(input, { ...options, output: file });
+    await mergeFiles([input], { ...options, output: merged });
+    const canvases = (bytes) => readZip(Buffer.from(bytes)).get('word/document.xml').toString('utf8').split('<wpc:wpc>').length - 1;
+    assert.deepEqual([data, await readFile(file), await readFile(merged), plain.data].map(canvases), [1, 1, 1, 0]);
+  }));
+
   test('handles concurrent calls, a failure among them, and closeBrowser', needsBrowser, async () => {
     const results = await Promise.allSettled([
       convert('one', { ...browser, format: 'html' }),
@@ -220,6 +240,8 @@ describe('library API', () => {
       [convert('a', { format: 'pdf', pdf: { size: 'A4' } }), /Unknown pdf key: size/],
       [convert('a', { format: 'pdf', rendering: { theme: 'dark' } }), /Unknown rendering key: theme/],
       [convert('a', { format: 'pdf', xlsxDrawioShapes: true }), /xlsxDrawioShapes/],
+      [convert('a', { format: 'xlsx', docxDrawioShapes: true }), /docxDrawioShapes/],
+      [mergeFiles(['a.md'], { format: 'pdf', output: 'a.pdf', docxDrawioShapes: true }), /docxDrawioShapes/],
       [convert('a', { format: 'html', html: { convertLinkedMarkdown: true } }), /use convertFile/],
       [convertFile('', { format: 'html' }), /Invalid input/],
       [convertFile('a.md', { format: 'html', force: 'no' }), /Invalid options\.force/],

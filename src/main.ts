@@ -149,6 +149,11 @@ export interface Arguments {
      * XLSX専用（`parseArguments`で検証済み）。省略・falseなら画像として置く（従来の出力）。
      */
     xlsxDrawioShapes?: boolean;
+    /**
+     * `--docx-drawio-shapes`の指定。trueなら、DOCXでdraw.ioの図を埋め込んだSVG画像を編集できるWordの図形にする。
+     * DOCX専用（`--merge`でも使える。`parseArguments`で検証済み）。省略・falseなら画像として置く（従来の出力）。
+     */
+    docxDrawioShapes?: boolean;
     signal?: AbortSignal;
 }
 
@@ -188,6 +193,7 @@ const usage = `Usage: mve-convert INPUT.md --format html|pdf|docx|xlsx|epub|md|t
   --html-outline          Add the HTML outline sidebar
   --html-linked           Recursively export linked Markdown (HTML)
   --html-no-embed-images  Keep relative image paths (HTML)
+  --docx-drawio-shapes    Write draw.io SVG images as editable Word shapes (DOCX)
   --xlsx-drawio-shapes    Write draw.io SVG images as editable Excel shapes (XLSX)
   -h, --help              Show usage
   --version               Show package version
@@ -249,12 +255,14 @@ export function parseArguments(argv: readonly string[]): Arguments | undefined {
     let watch = false;
     let merge = false;
     let xlsxDrawioShapes = false;
+    let docxDrawioShapes = false;
     for (let index = 0; index < argv.length; index += 1) {
         const arg = argv[index];
         if (arg === '--no-config') { noConfig = true; continue; }
         if (arg === '--watch') { watch = true; continue; }
         if (arg === '--merge') { merge = true; continue; }
         if (arg === '--xlsx-drawio-shapes') { xlsxDrawioShapes = true; continue; }
+        if (arg === '--docx-drawio-shapes') { docxDrawioShapes = true; continue; }
         if (arg === '--html-linked') { linked = true; continue; }
         if (arg === '--html-embed-images') { embedImages = true; continue; }
         if (arg === '--html-no-embed-images') { embedImages = false; continue; }
@@ -347,6 +355,7 @@ export function parseArguments(argv: readonly string[]): Arguments | undefined {
         throw new Error('--html-embed-images, --html-no-embed-images, --html-linked, and --html-outline are HTML-only options.');
     }
     if (format !== 'xlsx' && xlsxDrawioShapes) throw new Error('Invalid --xlsx-drawio-shapes: it supports --format xlsx only.');
+    if (format !== 'docx' && docxDrawioShapes) throw new Error('Invalid --docx-drawio-shapes: it supports --format docx only.');
     if (output && outDir) throw new Error('Invalid output: --output and --out-dir cannot be combined.');
     if (stdin && outDir) throw new Error('Invalid output: --out-dir cannot be combined with standard input.');
     if (baseDir && !stdin) throw new Error('Invalid --base-dir: it applies only when reading standard input.');
@@ -368,7 +377,7 @@ export function parseArguments(argv: readonly string[]): Arguments | undefined {
         restrictLocalFiles, browserTimeoutMs, renderTimeoutMs, cssPaths, frontMatter,
         output: output && output !== '-' ? path.resolve(output) : undefined, format,
         language, browserPath, workspaceRoot, theme, mermaidTheme, linked, embedImages, outline, force, configPath,
-        noConfig, watch, merge, xlsxDrawioShapes
+        noConfig, watch, merge, xlsxDrawioShapes, docxDrawioShapes
     };
 }
 
@@ -1122,7 +1131,7 @@ export async function convertExclusive(args: Arguments): Promise<readonly string
                 browserTimeoutMs: args.browserTimeoutMs,
                 renderTimeoutMs: args.renderTimeoutMs,
                 extractScriptPath: path.join(assetDir, 'docx-extract.js'),
-                drawioShapes: args.format === 'xlsx' && args.xlsxDrawioShapes === true
+                drawioShapes: (args.format === 'xlsx' ? args.xlsxDrawioShapes : args.docxDrawioShapes) === true
             };
             const result = args.format === 'docx'
                 ? await renderDocx(request).then(({ docx, warnings }) => ({ bytes: docx, warnings }))
@@ -1563,7 +1572,9 @@ export async function convertMergedExclusive(
         };
         let bytes: Buffer;
         if (args.format === 'docx') {
-            const result = await renderDocx({ ...common, extractScriptPath: path.join(assetDir, 'docx-extract.js') });
+            const result = await renderDocx({
+                ...common, extractScriptPath: path.join(assetDir, 'docx-extract.js'), drawioShapes: args.docxDrawioShapes === true
+            });
             for (const warning of result.warnings) onWarning(warning);
             bytes = result.docx;
         } else if (args.format === 'epub') {

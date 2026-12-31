@@ -22,11 +22,17 @@ import {
 } from '../pdf';
 import type { DocxExtractOptions, DocxModel } from './model';
 import { buildDocx, type DocxMedia } from './ooxml';
+import { drawioDiagramOf } from '../xlsx/drawio';
 
 /** DOCX出力の要求。PDFと同じ本文・CSS・設定・画像方針を使う。Marpのページ寸法指定は使わない。 */
 export interface DocxExportRequest extends Omit<PdfExportRequest, 'preferCssPageSize'> {
     /** ビルド済みの抽出スクリプト（docx-extract.js）の絶対パス。 */
     extractScriptPath: string;
+    /**
+     * trueなら、draw.ioの図を埋め込んだSVG画像（*.drawio.svgなど、ローカルのファイルまたはdata: URLのもの。リモートの画像は対象外）を
+     * 編集できるWord・Excelの図形にする（CLIの`--docx-drawio-shapes`・`--xlsx-drawio-shapes`）。既定はfalseで、すべての画像を画像として置く。
+     */
+    drawioShapes?: boolean;
 }
 
 /**
@@ -74,9 +80,12 @@ let extractScript: { path: string; source: string } | undefined;
  * @throws Error - 期限切れ・キャンセル・ブラウザーの障害・抽出の失敗。画像1枚の失敗は警告にとどめる。
  */
 export async function renderDocx(request: DocxExportRequest): Promise<DocxExportResult> {
-    const { model, media, warnings } = await renderDocumentModel(request, { label: 'DOCX' });
+    const { model, media, warnings } = await renderDocumentModel(request, {
+        label: 'DOCX', extract: request.drawioShapes ? { svgSources: true } : undefined
+    });
+    const diagrams = request.drawioShapes ? model.images.map((image) => drawioDiagramOf(image, warnings, 'Word')) : [];
     const docx = buildDocx({
-        model, media,
+        model, media, diagrams, warnings,
         options: normalizePdfOptions(request.options),
         theme: request.editorTheme ?? 'dark',
         title: request.title,

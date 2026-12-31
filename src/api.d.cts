@@ -115,6 +115,8 @@ export interface ConvertOptions<F extends OutputFormat = OutputFormat> extends C
     format: F;
     /** Directory for relative links and images. Default: the current directory. */
     baseDir?: string;
+    /** Write draw.io diagrams as editable Word shapes. DOCX only. Default: `false`. */
+    docxDrawioShapes?: boolean;
     /** Write draw.io diagrams as editable Excel shapes. XLSX only. Default: `false`. */
     xlsxDrawioShapes?: boolean;
 }
@@ -126,6 +128,8 @@ export interface ConvertFileOptions extends CommonOptions {
     output?: string;
     /** Overwrite existing output files. Default: `false`. */
     force?: boolean;
+    /** Write draw.io diagrams as editable Word shapes. DOCX only. Default: `false`. */
+    docxDrawioShapes?: boolean;
     /** Write draw.io diagrams as editable Excel shapes. XLSX only. Default: `false`. */
     xlsxDrawioShapes?: boolean;
 }
@@ -137,6 +141,8 @@ export interface MergeFilesOptions extends CommonOptions {
     output: string;
     /** Overwrite an existing output file. Default: `false`. */
     force?: boolean;
+    /** Write draw.io diagrams as editable Word shapes. DOCX only. Default: `false`. */
+    docxDrawioShapes?: boolean;
 }
 
 /** Result of `convert`. */

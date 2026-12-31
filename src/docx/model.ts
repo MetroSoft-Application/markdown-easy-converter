@@ -201,7 +201,7 @@ export interface DocxImage {
     alt: string;
     /**
      * SVG画像のdata URL（`data:image/svg+xml`）。抽出の指定`svgSources`がtrueのときだけ持つ。
-     * XLSX出力がdraw.ioの図を図形にするために使う（ローカルのSVGは描画前にdata URLへ埋め込まれている）。
+     * DOCX・XLSX出力がdraw.ioの図を図形にするために使う（ローカルのSVGは描画前にdata URLへ埋め込まれている）。
      */
     svgSource?: string;
 }
@@ -218,7 +218,7 @@ export interface DocxExtractOptions {
     rasterMath?: boolean;
     /**
      * data URLで埋め込まれたSVG画像の原文を`DocxImage.svgSource`へ入れる（既定はfalse）。
-     * XLSX出力の`--xlsx-drawio-shapes`で指定する。画像はこれまでどおりスクリーンショットも撮り、図形にできない場合に使う。
+     * `--docx-drawio-shapes`と`--xlsx-drawio-shapes`で指定する。画像はこれまでどおりスクリーンショットも撮り、図形にできない場合に使う。
      */
     svgSources?: boolean;
 }

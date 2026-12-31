@@ -15,6 +15,9 @@
  * 不変条件: 図形のID（cNvPr id）は描画パーツ全体で一意（呼び出し側の採番に従う）。要素の並び順はECMA-376のスキーマ順で、
  * 配置の順は描く順。図形の名前は図の名前（draw.io N）で始め、どの図の要素かを分かるようにする。代替テキストは図の最初の要素に付ける。
  * 文字列はescapeXmlを通す。座標はすべて整数のEMU。同じ入力から同じXMLを作る。
+ *
+ * 位置・形・塗り・線の書き出し（drawioElements）はDOCX（src/docx/drawioXml.ts）と共有する。要素の包み方と文字だけが
+ * アプリで違うため、DrawioDialectで差し替える。
  */
 import { escapeXml } from '../docx/mathml';
 import type {
@@ -59,8 +62,58 @@ export interface DrawioXmlOptions {
     alt: string;
 }
 
+/**
+ * 書き出し先のアプリ（Excel・Word）で違う部分。引数のXMLはDrawingML（a:）の共通部分と、エスケープ済みの属性だけを含む。
+ */
+export interface DrawioDialect {
+    /**
+     * 図形・テキストボックス・フリーフォームを包む。
+     * @param nonVisual - cNvPrの属性（id・name・descr）。
+     * @param textBox - テキストボックスか。
+     * @param properties - spPrの中身。
+     * @param text - textで書き出した文字。文字がなければ空文字列。
+     */
+    shape(nonVisual: string, textBox: boolean, properties: string, text: string): string;
+    /**
+     * コネクタを包む。
+     * @param nonVisual - cNvPrの属性。
+     * @param connections - stCxn・endCxn要素。接続がなければ空文字列。
+     * @param properties - spPrの中身。
+     */
+    connector(nonVisual: string, connections: string, properties: string): string;
+    /**
+     * まとまり（グループ）を包む。
+     * @param nonVisual - cNvPrの属性。
+     * @param transform - グループの変換（a:xfrm）。
+     * @param children - 子の図形。
+     */
+    group(nonVisual: string, transform: string, children: string): string;
+    /**
+     * 文字を書き出す。
+     * @param text - 文字。
+     * @param scale - モデル座標1あたりの表示上のCSSピクセル。
+     * @param baseFont - フォント名のない文字に使うフォント名。
+     */
+    text(text: DrawioText, scale: number, baseFont: string): string;
+}
+
+/** Excelの描画パーツ（xdr:）の書き方。 */
+const EXCEL_DIALECT: DrawioDialect = {
+    shape: (nonVisual, textBox, properties, text) =>
+        `<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr ${nonVisual}/><xdr:cNvSpPr${textBox ? ' txBox="1"' : ''}/></xdr:nvSpPr>`
+        + `<xdr:spPr>${properties}</xdr:spPr>${text}</xdr:sp>`,
+    connector: (nonVisual, connections, properties) =>
+        `<xdr:cxnSp macro=""><xdr:nvCxnSpPr><xdr:cNvPr ${nonVisual}/><xdr:cNvCxnSpPr>${connections}</xdr:cNvCxnSpPr></xdr:nvCxnSpPr>`
+        + `<xdr:spPr>${properties}</xdr:spPr></xdr:cxnSp>`,
+    group: (nonVisual, transform, children) =>
+        `<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr ${nonVisual}/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr>${transform}</xdr:grpSpPr>${children}</xdr:grpSp>`,
+    text: textBodyXml
+};
+
 /** 書き出し中の状態。 */
 interface WriteContext {
+    /** 書き出し先のアプリの書き方。 */
+    dialect: DrawioDialect;
     /** 書き出しの設定（IDの採番・本文のフォント・名前）。 */
     options: DrawioXmlOptions;
     /** モデル座標1あたりの表示上のCSSピクセル（文字の大きさ・線の太さに掛ける）。 */
@@ -76,8 +129,8 @@ interface WriteContext {
 }
 
 /** 最上位の要素1つの書き出し結果。 */
-interface PlacedXml {
-    /** 要素のXML（sp・cxnSp・grpSp）。 */
+export interface PlacedXml {
+    /** 要素のXML（Excelではsp・cxnSp・grpSp）。 */
     xml: string;
     /** 要素の枠の左上（xfrmのoff、EMU）。配置の位置（xdr:pos）に使う。 */
     off: DrawioPoint;
@@ -93,6 +146,24 @@ interface PlacedXml {
  * @returns absoluteAnchor要素を描く順に並べたXML。要素がなければ空文字列。
  */
 export function drawioAnchorsXml(drawing: DrawioDrawing, anchor: DrawioAnchor, options: DrawioXmlOptions): string {
+    // 配置の位置はxfrmのoffと同じ値にする。枠の左上がシートの外（負の位置）になる場合はシートの端（0）に置く。
+    return drawioElements(drawing, anchor, options, EXCEL_DIALECT).map((placed) => '<xdr:absoluteAnchor>'
+        + `<xdr:pos x="${Math.max(0, placed.off.x)}" y="${Math.max(0, placed.off.y)}"/>`
+        + `<xdr:ext cx="${placed.ext.width}" cy="${placed.ext.height}"/>`
+        + placed.xml + '<xdr:clientData/></xdr:absoluteAnchor>').join('');
+}
+
+/**
+ * 図の要素を、枠の位置・縮尺へ換算して書き出す。ExcelとWordで共有する。
+ * @param drawing - 変換した図。
+ * @param anchor - 図を収める枠。Wordではキャンバスの左上が原点（sheetXPx・sheetYPxは0）。
+ * @param options - IDの採番・フォント・名前・代替テキスト。
+ * @param dialect - 書き出し先のアプリの書き方。
+ * @returns 描く順の要素のXMLと枠。
+ */
+export function drawioElements(
+    drawing: DrawioDrawing, anchor: DrawioAnchor, options: DrawioXmlOptions, dialect: DrawioDialect
+): PlacedXml[] {
     const bounds = drawing.bounds;
     // モデル座標で枠に写す範囲は、SVGの表示範囲（図の範囲を中心に置いた矩形）。図の範囲がSVGより大きく見積もられた場合は範囲に広げる。
     const view = drawing.viewSize ?? { width: bounds.width, height: bounds.height };
@@ -102,18 +173,12 @@ export function drawioAnchorsXml(drawing: DrawioDrawing, anchor: DrawioAnchor, o
     const top = bounds.y + bounds.height / 2 - height / 2;
     const scale = Math.min(anchor.widthPx / width, anchor.heightPx / height);
     const context: WriteContext = {
-        options, scale, shapeIds: new Map(), itemIds: new Map(), pendingAlt: options.alt,
+        dialect, options, scale, shapeIds: new Map(), itemIds: new Map(), pendingAlt: options.alt,
         toSheet: (point) => ({ x: anchor.sheetXPx + (point.x - left) * scale, y: anchor.sheetYPx + (point.y - top) * scale })
     };
     assignIds(drawing.items, context);
-    return drawing.items.map((item) => {
-        const placed = item.type === 'group' ? groupXml(item, context) : item.type === 'line' ? lineXml(item, context) : shapeXml(item, context, true);
-        // 配置の位置はxfrmのoffと同じ値にする。枠の左上がシートの外（負の位置）になる場合はシートの端（0）に置く。
-        return '<xdr:absoluteAnchor>'
-            + `<xdr:pos x="${Math.max(0, placed.off.x)}" y="${Math.max(0, placed.off.y)}"/>`
-            + `<xdr:ext cx="${placed.ext.width}" cy="${placed.ext.height}"/>`
-            + placed.xml + '<xdr:clientData/></xdr:absoluteAnchor>';
-    }).join('');
+    return drawing.items.map((item) =>
+        item.type === 'group' ? groupXml(item, context) : item.type === 'line' ? lineXml(item, context) : shapeXml(item, context, true));
 }
 
 /**
@@ -136,12 +201,12 @@ function assignIds(items: DrawioItem[], context: WriteContext): void {
  * @param kind - 名前の種類の部分（Shape・TextBox・Connector・Freeform・Group）。
  * @param context - 書き出し中の状態。
  * @param top - 最上位の要素か（まとまりの子には代替テキストを書かない）。
- * @returns cNvPr要素のXML。
+ * @returns cNvPr要素の属性。
  */
 function nonVisualXml(id: number, kind: string, context: WriteContext, top: boolean): string {
     const alt = top ? context.pendingAlt : undefined;
     if (top) context.pendingAlt = undefined;
-    return `<xdr:cNvPr id="${id}" name="${escapeXml(`${context.options.name} ${kind} ${id}`)}"${alt ? ` descr="${escapeXml(alt)}"` : ''}/>`;
+    return `id="${id}" name="${escapeXml(`${context.options.name} ${kind} ${id}`)}"${alt ? ` descr="${escapeXml(alt)}"` : ''}`;
 }
 
 /**
@@ -160,17 +225,16 @@ function sheetBox(box: DrawioRect, context: WriteContext): { off: DrawioPoint; e
  * （chOff・chExtをモデル座標の枠にし、Excelが伸縮する）。
  * @param group - まとまり。
  * @param context - 書き出し中の状態。
- * @returns grpSp要素のXMLと枠。
+ * @returns グループのXMLと枠。
  */
 function groupXml(group: DrawioGroup, context: WriteContext): PlacedXml {
     const id = context.itemIds.get(group)!;
     const { x, y, width, height } = group.box;
     const placed = sheetBox(group.box, context);
-    const xml = `<xdr:grpSp><xdr:nvGrpSpPr>${nonVisualXml(id, 'Group', context, true)}<xdr:cNvGrpSpPr/></xdr:nvGrpSpPr>`
-        + `<xdr:grpSpPr><a:xfrm><a:off x="${placed.off.x}" y="${placed.off.y}"/><a:ext cx="${placed.ext.width}" cy="${placed.ext.height}"/>`
-        + `<a:chOff x="${emu(x)}" y="${emu(y)}"/><a:chExt cx="${emu(width)}" cy="${emu(height)}"/></a:xfrm></xdr:grpSpPr>`
-        + group.items.map((item) => shapeXml(item, context, false).xml).join('')
-        + '</xdr:grpSp>';
+    const transform = `<a:xfrm><a:off x="${placed.off.x}" y="${placed.off.y}"/><a:ext cx="${placed.ext.width}" cy="${placed.ext.height}"/>`
+        + `<a:chOff x="${emu(x)}" y="${emu(y)}"/><a:chExt cx="${emu(width)}" cy="${emu(height)}"/></a:xfrm>`;
+    const xml = context.dialect.group(nonVisualXml(id, 'Group', context, true), transform,
+        group.items.map((item) => shapeXml(item, context, false).xml).join(''));
     return { xml, ...placed };
 }
 
@@ -179,7 +243,7 @@ function groupXml(group: DrawioGroup, context: WriteContext): PlacedXml {
  * @param shape - 図形。
  * @param context - 書き出し中の状態。
  * @param top - 最上位の要素か。trueならシート上の位置・大きさで書き、falseならまとまりの子としてモデル座標のまま書く。
- * @returns sp要素のXMLと枠。
+ * @returns 図形のXMLと枠。
  */
 function shapeXml(shape: DrawioShape, context: WriteContext, top: boolean): PlacedXml {
     const id = context.itemIds.get(shape)!;
@@ -192,18 +256,16 @@ function shapeXml(shape: DrawioShape, context: WriteContext, top: boolean): Plac
     const geometry = shape.geometry.type === 'preset'
         ? presetGeometryXml(shape.geometry.name, shape.geometry.adjust)
         : customGeometryXml(shape.geometry.paths, shape.geometry.width, shape.geometry.height, ext.width, ext.height);
-    const xml = `<xdr:sp macro="" textlink=""><xdr:nvSpPr>${nonVisualXml(id, shape.textBox ? 'TextBox' : 'Shape', context, top)}`
-        + `<xdr:cNvSpPr${shape.textBox ? ' txBox="1"' : ''}/></xdr:nvSpPr>`
-        + `<xdr:spPr><a:xfrm${rotation}><a:off x="${off.x}" y="${off.y}"/><a:ext cx="${ext.width}" cy="${ext.height}"/></a:xfrm>`
-        + geometry + fillXml(shape.paint) + lineStyleXml(shape.paint, context) + '</xdr:spPr>'
-        + textBodyXml(shape.text, context)
-        + '</xdr:sp>';
+    const xml = context.dialect.shape(nonVisualXml(id, shape.textBox ? 'TextBox' : 'Shape', context, top), Boolean(shape.textBox),
+        `<a:xfrm${rotation}><a:off x="${off.x}" y="${off.y}"/><a:ext cx="${ext.width}" cy="${ext.height}"/></a:xfrm>`
+        + geometry + fillXml(shape.paint) + lineStyleXml(shape.paint, context),
+        shape.text ? context.dialect.text(shape.text, context.scale, context.options.baseFont) : '');
     return { xml, off, ext };
 }
 
 /**
  * 線を書き出す。点はシート上の位置へ換算してから使う。2点の直線と、コネクタの形（connector）を持つ3点以上の経路は
- * コネクタ（xdr:cxnSp）にし、接続先があれば図形へ接続する（Excelで図形を動かすと追従する）。
+ * コネクタにし、接続先があれば図形へ接続する（図形を動かすと追従する）。
  * それ以外の3点以上の経路・曲線はフリーフォームの開いた経路にする。
  * @param line - 線。
  * @param context - 書き出し中の状態。
@@ -224,6 +286,7 @@ function lineXml(line: DrawioLine, context: WriteContext): PlacedXml {
         const target = value && context.shapeIds.get(value.cellId);
         return target ? `<a:${tag} id="${target}" idx="${value.site}"/>` : '';
     };
+    const connections = connection('stCxn', line.start) + connection('endCxn', line.end);
     if (line.connector) {
         // 折れ線・曲線のコネクタ。枠は形（DrawioConnectorShape）の枠をシート上へ写したもので、反転は形のとおり。
         // 回転は書かない。形の側（connectorOf）で、LibreOffice Calcも形どおりに描く組み合わせ（横に長い枠のZ字・S字）だけを選んでいる。
@@ -231,19 +294,17 @@ function lineXml(line: DrawioLine, context: WriteContext): PlacedXml {
         const placed = sheetBox(shape.box, context);
         const attributes = (shape.flipH ? ' flipH="1"' : '') + (shape.flipV ? ' flipV="1"' : '');
         const guide = `<a:gd name="adj1" fmla="val ${Math.max(-2147483648, Math.min(2147483647, shape.adjust))}"/>`;
-        const xml = `<xdr:cxnSp macro=""><xdr:nvCxnSpPr>${nonVisualXml(id, 'Connector', context, true)}`
-            + `<xdr:cNvCxnSpPr>${connection('stCxn', line.start)}${connection('endCxn', line.end)}</xdr:cNvCxnSpPr></xdr:nvCxnSpPr>`
-            + `<xdr:spPr><a:xfrm${attributes}><a:off x="${placed.off.x}" y="${placed.off.y}"/><a:ext cx="${placed.ext.width}" cy="${placed.ext.height}"/></a:xfrm>`
-            + `<a:prstGeom prst="${shape.preset}"><a:avLst>${guide}</a:avLst></a:prstGeom><a:noFill/>` + style + '</xdr:spPr></xdr:cxnSp>';
+        const xml = context.dialect.connector(nonVisualXml(id, 'Connector', context, true), connections,
+            `<a:xfrm${attributes}><a:off x="${placed.off.x}" y="${placed.off.y}"/><a:ext cx="${placed.ext.width}" cy="${placed.ext.height}"/></a:xfrm>`
+            + `<a:prstGeom prst="${shape.preset}"><a:avLst>${guide}</a:avLst></a:prstGeom><a:noFill/>` + style);
         return { xml, ...placed };
     }
     if (points.length === 2 && !line.curved) {
         const [from, to] = points;
         const flip = (to.x < from.x ? ' flipH="1"' : '') + (to.y < from.y ? ' flipV="1"' : '');
-        const xml = `<xdr:cxnSp macro=""><xdr:nvCxnSpPr>${nonVisualXml(id, 'Connector', context, true)}`
-            + `<xdr:cNvCxnSpPr>${connection('stCxn', line.start)}${connection('endCxn', line.end)}</xdr:cNvCxnSpPr></xdr:nvCxnSpPr>`
-            + `<xdr:spPr><a:xfrm${flip}><a:off x="${off.x}" y="${off.y}"/><a:ext cx="${ext.width}" cy="${ext.height}"/></a:xfrm>`
-            + '<a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:noFill/>' + style + '</xdr:spPr></xdr:cxnSp>';
+        const xml = context.dialect.connector(nonVisualXml(id, 'Connector', context, true), connections,
+            `<a:xfrm${flip}><a:off x="${off.x}" y="${off.y}"/><a:ext cx="${ext.width}" cy="${ext.height}"/></a:xfrm>`
+            + '<a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:noFill/>' + style);
         return { xml, off, ext };
     }
     const local = points.map((point) => ({ x: point.x - left, y: point.y - top }));
@@ -260,10 +321,10 @@ function lineXml(line: DrawioLine, context: WriteContext): PlacedXml {
     }
     const width = Math.max(...xs) - left;
     const height = Math.max(...ys) - top;
-    const xml = `<xdr:sp macro="" textlink=""><xdr:nvSpPr>${nonVisualXml(id, 'Freeform', context, true)}<xdr:cNvSpPr/></xdr:nvSpPr>`
-        + `<xdr:spPr><a:xfrm><a:off x="${off.x}" y="${off.y}"/><a:ext cx="${ext.width}" cy="${ext.height}"/></a:xfrm>`
+    const xml = context.dialect.shape(nonVisualXml(id, 'Freeform', context, true), false,
+        `<a:xfrm><a:off x="${off.x}" y="${off.y}"/><a:ext cx="${ext.width}" cy="${ext.height}"/></a:xfrm>`
         + customGeometryXml([{ commands, fill: false, stroke: true }], width, height, ext.width, ext.height)
-        + '<a:noFill/>' + style + '</xdr:spPr></xdr:sp>';
+        + '<a:noFill/>' + style, '');
     return { xml, off, ext };
 }
 
@@ -369,16 +430,15 @@ function colorXml(color: string, alpha: number): string {
 }
 
 /**
- * 図形の文字を書き出す。
+ * Excelの図形の文字を書き出す。
  * @param text - 文字。
- * @param context - 書き出し中の状態（縮尺・本文のフォント）。
- * @returns txBody要素のXML。文字がなければ空文字列。
+ * @param scale - モデル座標1あたりの表示上のCSSピクセル。
+ * @param baseFont - フォント名のない文字に使う、本文のフォント名。
+ * @returns txBody要素のXML。
  */
-function textBodyXml(text: DrawioText | undefined, context: WriteContext): string {
-    if (!text) return '';
-    const scale = context.scale;
+function textBodyXml(text: DrawioText, scale: number, baseFont: string): string {
     const size = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(text.fontSize * scale * 0.75 * 100)));
-    const font = escapeXml(text.fontFamily ?? context.options.baseFont);
+    const font = escapeXml(text.fontFamily ?? baseFont);
     /** ランの書式の属性（大きさ・太字・斜体・下線・取り消し線）。ラベル全体の太字・斜体はランの指定がなくても付ける。 */
     const propertiesOf = (bold: boolean, italic: boolean): string => `sz="${size}"${bold ? ' b="1"' : ''}${italic ? ' i="1"' : ''}`
         + `${text.underline ? ' u="sng"' : ''}${text.strike ? ' strike="sngStrike"' : ''}`;

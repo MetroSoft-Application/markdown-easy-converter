@@ -47,3 +47,7 @@
 ## 1.0.0
 
 - Adds a Node.js API with type definitions: `convert`, `convertFile`, and `mergeFiles`.
+
+## 1.0.1
+
+- Adds `--docx-drawio-shapes` to write draw.io diagrams in DOCX as editable Word shapes.

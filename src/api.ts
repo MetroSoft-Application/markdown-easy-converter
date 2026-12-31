@@ -42,6 +42,7 @@ interface OwnOptions extends Pick<Api.CommonOptions, 'title' | 'signal' | 'keepB
     output?: string;
     force?: boolean;
     xlsxDrawioShapes?: boolean;
+    docxDrawioShapes?: boolean;
 }
 
 /**
@@ -64,12 +65,13 @@ function prepare(
             { ...COMMON_FIELDS, ...fields }) as unknown as OwnOptions;
         if (own.format === undefined) throw new Error('options.format is required.');
         if (own.xlsxDrawioShapes && own.format !== 'xlsx') throw new Error('Invalid options.xlsxDrawioShapes: it supports format xlsx only.');
+        if (own.docxDrawioShapes && own.format !== 'docx') throw new Error('Invalid options.docxDrawioShapes: it supports format docx only.');
         const config: unknown = JSON.parse(JSON.stringify(Object.fromEntries(entries.filter(([key]) => CONFIG_KEYS.includes(key)))));
         const warnings: string[] = [];
         const args = applyConfig({
             input: inputOf(own), format: own.format, title: normalizeTitle(own.title),
             output: own.output === undefined ? undefined : path.resolve(own.output),
-            force: own.force, signal: own.signal, keepResources: own.keepBrowserOpen, xlsxDrawioShapes: own.xlsxDrawioShapes,
+            force: own.force, signal: own.signal, keepResources: own.keepBrowserOpen, xlsxDrawioShapes: own.xlsxDrawioShapes, docxDrawioShapes: own.docxDrawioShapes,
             language: 'en', theme: 'dark', mermaidTheme: 'auto', linked: false, embedImages: false, outline: false,
             onWarning: (message) => { warnings.push(message); }
         }, config, process.cwd(), []);
@@ -132,7 +134,7 @@ function execute<T>(args: Arguments, run: (args: Arguments) => Promise<T>): Prom
 export const convert: typeof Api.convert = async <F extends Api.OutputFormat>(source: string, options: Api.ConvertOptions<F>) => {
     if (typeof source !== 'string') throw new TypeError('Invalid source: expected a string.');
     const { args, warnings } = prepare(options, {
-        format: (value) => FORMATS.includes(value), baseDir: isPath, xlsxDrawioShapes: isBoolean
+        format: (value) => FORMATS.includes(value), baseDir: isPath, xlsxDrawioShapes: isBoolean, docxDrawioShapes: isBoolean
     // 実在しない仮のパス。相対リンクの基準と、見出しがない文書のタイトル・{file}に使われる。
     }, (own) => path.join(path.resolve(own.baseDir ?? '.'), 'document.md'));
     if (args.linked && args.format === 'html') throw new TypeError('Invalid html.convertLinkedMarkdown: use convertFile to convert linked documents.');
@@ -155,7 +157,7 @@ export const convert: typeof Api.convert = async <F extends Api.OutputFormat>(so
 export const convertFile: typeof Api.convertFile = async (input, options) => {
     if (!isPath(input)) throw new TypeError('Invalid input: expected a file path.');
     const { args, warnings } = prepare(options, {
-        format: (value) => FORMATS.includes(value), output: isPath, force: isBoolean, xlsxDrawioShapes: isBoolean
+        format: (value) => FORMATS.includes(value), output: isPath, force: isBoolean, xlsxDrawioShapes: isBoolean, docxDrawioShapes: isBoolean
     }, () => path.resolve(input));
     return { outputs: [...await execute(args, convertExclusive)], warnings };
 };
@@ -167,7 +169,7 @@ export const mergeFiles: typeof Api.mergeFiles = async (inputs, options) => {
     }
     const files = uniqueInputs(inputs.map((input) => path.resolve(input)));
     const { args, warnings } = prepare(options, {
-        format: (value) => MERGE_FORMATS.includes(value), output: isPath, force: isBoolean
+        format: (value) => MERGE_FORMATS.includes(value), output: isPath, force: isBoolean, docxDrawioShapes: isBoolean
     }, () => files[0]);
     if (!args.output) throw new TypeError('options.output is required.');
     const outputs = await execute(args, (request) => convertMergedExclusive(request, files, (input, message) => {

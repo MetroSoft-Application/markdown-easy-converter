@@ -15,7 +15,9 @@ import { escapeXml } from './mathml';
 import type {
     DocxBlock, DocxBorder, DocxImage, DocxInline, DocxListFormat, DocxModel, DocxParagraph, DocxRunStyle, DocxTable
 } from './model';
+import { drawioCanvasXml, DRAWIO_NAMESPACES, type DrawioCanvas } from './drawioXml';
 import { createZip, type ZipEntry } from './zip';
+import type { DrawioDrawing } from '../xlsx/drawio';
 
 /** 埋め込む画像の実体。 */
 export interface DocxMedia {
@@ -31,6 +33,10 @@ export interface DocxBuildInput {
     model: DocxModel;
     /** `model.images`と同じ添字の画像。取得できなかった画像はundefinedで、代替テキストを出す。 */
     media: ReadonlyArray<DocxMedia | undefined>;
+    /** `model.images`と同じ添字の、図形にするdraw.ioの図（`--docx-drawio-shapes`の指定時だけ）。undefinedの画像は画像として置く。 */
+    diagrams?: ReadonlyArray<DrawioDrawing | undefined>;
+    /** 警告の追加先。脚注の中の図を画像にしたときに使う。 */
+    warnings?: string[];
     /** PDFと共有する正規化済みのページ・文字設定。ヘッダー/フッターは置換・プレースホルダー展開済み。 */
     options: NormalizedPdfOptions;
     /** 見出し色を選ぶテーマ。PDFと同じ色を使う。 */
@@ -68,6 +74,10 @@ const EMU_PER_PIXEL = 9525;
 const TWIPS_PER_MM = 1440 / 25.4;
 /** mmからEMUへの換算。 */
 const EMU_PER_MM = 36000;
+/** 1twip（1/20ポイント）あたりのEMU。 */
+const EMU_PER_TWIP = 635;
+/** 固定できる行の高さの上限（twip、1584pt）。 */
+const MAX_LINE_TWIPS = 31680;
 /** 箇条書きの記号。入れ子の深さごとに循環させる。 */
 const BULLETS = ['•', '◦', '▪'];
 /** `--language`からWordの言語タグへの対応。 */
@@ -155,6 +165,14 @@ interface BuildState {
     input: DocxBuildInput;
     /** 図形のid（wp:docPr）の通し番号。パッケージ内で一意にする。 */
     drawingId: number;
+    /** 図形にしたdraw.ioの図の数。図形の名前（draw.io N）に使う。 */
+    diagramCount: number;
+    /** 脚注を書き出している間true。 */
+    inFootnotes: boolean;
+    /** 書き出している段落が図だけの段落の場合、その図を段落のどこに置くか。それ以外はundefinedで、図は画像になる。 */
+    diagramPlace: Pick<DrawioCanvas, 'offset' | 'align'> | undefined;
+    /** 直前に書き出した図の高さ（EMU）。図だけの段落の行の高さに使う。画像にした場合は0。 */
+    diagramHeight: number;
     /** ブックマークのid。 */
     bookmarkId: number;
     /** リストの番号から、numbering.xmlのw:numへの対応。 */
@@ -177,6 +195,10 @@ export function buildDocx(input: DocxBuildInput): Buffer {
     const state: BuildState = {
         input,
         drawingId: 0,
+        diagramCount: 0,
+        inFootnotes: false,
+        diagramPlace: undefined,
+        diagramHeight: 0,
         bookmarkId: 0,
         numbers: new Map(),
         contentWidthEmu: Math.round(page.contentWidthMm * EMU_PER_MM),
@@ -201,6 +223,7 @@ export function buildDocx(input: DocxBuildInput): Buffer {
     // Wordは本文の最後が表だと段落を補って「修復」するため、空の段落で終える。
     if (!input.model.body.length || input.model.body[input.model.body.length - 1].type === 'table') body += '<w:p/>';
     const footnoteRels = new PartRelationships();
+    state.inFootnotes = true;
     const footnotes = input.model.footnotes.map((blocks, index) => footnoteXml(blocks, index + 1, state, footnoteRels)).join('');
 
     const extensions = input.media.map((media) => media?.extension);
@@ -209,7 +232,7 @@ export function buildDocx(input: DocxBuildInput): Buffer {
         { name: '_rels/.rels', data: packageRelsXml() },
         { name: 'docProps/core.xml', data: corePropertiesXml(input.title, input.language) },
         { name: 'docProps/app.xml', data: appPropertiesXml() },
-        { name: 'word/document.xml', data: `${XML_HEADER}<w:document ${NAMESPACES}><w:body>${body}${sectionXml(input.options, headerId, footerId)}</w:body></w:document>` },
+        { name: 'word/document.xml', data: `${XML_HEADER}<w:document ${NAMESPACES}${state.diagramCount ? DRAWIO_NAMESPACES : ''}><w:body>${body}${sectionXml(input.options, headerId, footerId)}</w:body></w:document>` },
         { name: 'word/_rels/document.xml.rels', data: documentRels.toXml(extensions) },
         { name: 'word/styles.xml', data: stylesXml(input) },
         { name: 'word/settings.xml', data: settingsXml() },
@@ -312,22 +335,79 @@ function separatorBetween(previous: BlockFormat | undefined, current: BlockForma
 function paragraphXml(
     paragraph: DocxParagraph, state: BuildState, rels: PartRelationships, prefix = '', suffix = '', defaultStyle?: string
 ): string {
+    if (!prefix && !suffix) {
+        const parts = splitDiagrams(paragraph, state);
+        if (parts.length > 1) return parts.map((part) => paragraphXml(part, state, rels, '', '', defaultStyle)).join('');
+        // 図の前後が改行・空白だけなら1つになる。残すと、図の高さに固定した行が増えて後の内容がページの外へ出る。
+        [paragraph] = parts;
+    }
+    state.diagramHeight = 0;
+    state.diagramPlace = prefix || suffix ? undefined : { offset: Math.round((paragraph.indent ?? 0) * EMU_PER_TWIP), align: paragraph.align };
     let content = prefix + inlinesXml(paragraph.inlines, state, rels) + suffix;
+    state.diagramPlace = undefined;
     if (paragraph.bookmark) {
         state.bookmarkId += 1;
         content = `<w:bookmarkStart w:id="${state.bookmarkId}" w:name="${escapeXml(paragraph.bookmark)}"/>${content}<w:bookmarkEnd w:id="${state.bookmarkId}"/>`;
     }
-    return `<w:p>${paragraphPropertiesXml(paragraph, state, defaultStyle)}${content}</w:p>`;
+    // 図は行内に置かないため場所を取らない。図だけの段落の行を図の高さにして、背景・引用の縦線・表の行・改ページが図を含むようにする。
+    const lineHeight = Math.ceil(state.diagramHeight / EMU_PER_TWIP);
+    return `<w:p>${paragraphPropertiesXml(paragraph, state, defaultStyle, lineHeight)}${content}</w:p>`;
 }
 
 /**
- * 段落の書式（w:pPr）を作る。要素はスキーマ順（pStyle, pageBreakBefore, widowControl, numPr, pBdr, shd, ind, jc）に並べる。
+ * 図形にするdraw.ioの図を、同じ段落のほかの内容から独立した段落へ分ける。
+ * 図は段落を基準に置き、その段落の行の高さで場所を確保するため（imageXml）、ほかの内容と同じ段落には置けない。
+ * 見出しは、文字が見出しでなくならないよう（目次・ナビゲーションに残るよう）、文字を1つの段落にまとめて図をその後に置く。
+ * 見出し・番号・しおり・改ページは先頭の段落だけが持つ。
+ * @param paragraph - 段落。
+ * @param state - パッケージの状態。
+ * @returns 分けた段落。図の前後が改行・空白だけなら、それらを除いた段落1つ。図がない場合は元の段落だけ。
+ */
+function splitDiagrams(paragraph: DocxParagraph, state: BuildState): DocxParagraph[] {
+    /** 図形にする図か。 */
+    const isDiagram = (inline: DocxInline): boolean => inline.type === 'image' && !state.inFootnotes && Boolean(state.input.diagrams?.[inline.id]);
+    /** 改行・空白だけの要素か。段落の端に残すと空の行になる。 */
+    const isBlank = (inline: DocxInline): boolean => inline.type === 'break' || (inline.type === 'text' && !inline.text.trim());
+    const { inlines } = paragraph;
+    if (!inlines.some(isDiagram) || inlines.length < 2) return [paragraph];
+    const groups: DocxInline[][] = [[]];
+    const ordered = paragraph.heading ? [...inlines.filter((inline) => !isDiagram(inline)), ...inlines.filter(isDiagram)] : inlines;
+    for (const inline of ordered) {
+        if (isDiagram(inline)) groups.push([inline], []);
+        else groups[groups.length - 1].push(inline);
+    }
+    const parts = groups.map((group) => {
+        let start = 0;
+        let end = group.length;
+        while (start < end && isBlank(group[start])) start += 1;
+        while (end > start && isBlank(group[end - 1])) end -= 1;
+        // 分けた位置の空白は、行頭の字下げや、図を除いた見出しの二重の空白として見えるため除く。
+        let afterSpace = true;
+        return group.slice(start, end).map((inline) => {
+            if (inline.type !== 'text') {
+                afterSpace = inline.type === 'break';
+                return inline;
+            }
+            const text = afterSpace ? inline.text.replace(/^ +/, '') : inline.text;
+            if (text) afterSpace = text.endsWith(' ');
+            return text === inline.text ? inline : { ...inline, text };
+        }).filter((inline) => inline.type !== 'text' || inline.text);
+    }).filter((group) => group.length);
+    return parts.map((group, index) => index === 0 ? { ...paragraph, inlines: group } : {
+        ...paragraph, inlines: group, heading: undefined, bottomBorder: undefined, numbering: undefined, hanging: undefined,
+        bookmark: undefined, pageBreakBefore: undefined
+    });
+}
+
+/**
+ * 段落の書式（w:pPr）を作る。要素はスキーマ順（pStyle, pageBreakBefore, widowControl, numPr, pBdr, shd, spacing, ind, jc）に並べる。
  * @param paragraph - 段落。
  * @param state - パッケージの状態。番号の定義を登録する。
  * @param defaultStyle - 段落に固有のスタイルがないときに使うスタイル。
+ * @param lineHeight - 行の高さの固定値（twip）。0ならスタイルに従う。
  * @returns w:pPr要素。書式がなければ空文字列。
  */
-function paragraphPropertiesXml(paragraph: DocxParagraph, state: BuildState, defaultStyle?: string): string {
+function paragraphPropertiesXml(paragraph: DocxParagraph, state: BuildState, defaultStyle?: string, lineHeight = 0): string {
     const style = paragraph.heading ? `Heading${paragraph.heading}`
         : paragraph.tocLevel ? `TOC${paragraph.tocLevel}`
             : paragraph.style === 'code' ? 'Code'
@@ -349,6 +429,7 @@ function paragraphPropertiesXml(paragraph: DocxParagraph, state: BuildState, def
         + (paragraph.bottomBorder ? borderXml('bottom', paragraph.bottomBorder, 4) : '');
     if (borders) xml += `<w:pBdr>${borders}</w:pBdr>`;
     if (paragraph.shading) xml += `<w:shd w:val="clear" w:color="auto" w:fill="${paragraph.shading}"/>`;
+    if (lineHeight) xml += `<w:spacing w:line="${lineHeight}" w:lineRule="exact"/>`;
     if (paragraph.indent || paragraph.hanging) {
         xml += `<w:ind w:left="${Math.round(paragraph.indent ?? 0)}"${paragraph.hanging ? ` w:hanging="${Math.round(paragraph.hanging)}"` : ''}/>`;
     }
@@ -488,6 +569,9 @@ function fontsXml(font: string): string {
 /**
  * 画像を行内の図（wp:inline）にする。本文の幅・高さを超える画像は縦横比を保って縮める。
  * 画像の実体がない場合（取得失敗）は代替テキストを出す。
+ * draw.ioの図（input.diagrams）は、同じ大きさの描画キャンバスの中の図形にし、図形を読めないアプリのために画像を代替として残す。
+ * キャンバスは行内ではなく段落を基準に置く。行内に置くと、LibreOffice Writerではグループに入ることも解除もできず、図形を1つずつ編集できないため。
+ * Wordは脚注にテキストボックスを置けないため、脚注の中の図は画像にして警告する。
  * @param index - 画像の添字。
  * @param state - パッケージの状態。
  * @param rels - 出力先パーツの関係。
@@ -496,7 +580,12 @@ function fontsXml(font: string): string {
 function imageXml(index: number, state: BuildState, rels: PartRelationships): string {
     const image: DocxImage | undefined = state.input.model.images[index];
     const media = state.input.media[index];
-    if (!image || !media) return textRunXml(image?.alt ? `[${image.alt}]` : '[image]', {});
+    let diagram = state.input.diagrams?.[index];
+    if (diagram && state.inFootnotes) {
+        state.input.warnings?.push(`A draw.io diagram in a footnote was placed as a picture, because Word footnotes cannot hold shapes${image?.alt ? `: ${image.alt.slice(0, 200)}` : ''}`);
+        diagram = undefined;
+    }
+    if (!image || (!media && !diagram)) return textRunXml(image?.alt ? `[${image.alt}]` : '[image]', {});
     let width = Math.max(1, Math.round(image.width * EMU_PER_PIXEL));
     let height = Math.max(1, Math.round(image.height * EMU_PER_PIXEL));
     if (width > state.contentWidthEmu) {
@@ -511,16 +600,47 @@ function imageXml(index: number, state: BuildState, rels: PartRelationships): st
     state.drawingId += 1;
     const id = state.drawingId;
     const alt = escapeXml(image.alt);
-    const relationship = rels.image(index);
-    return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
+    const picture = media ? pictureXml(rels.image(index), id, `image${index + 1}.${media.extension}`, alt, width, height) : `<w:t>${alt ? `[${alt}]` : '[image]'}</w:t>`;
+    const place = state.diagramPlace;
+    if (!diagram || !place) return `<w:r>${picture}</w:r>`;
+    let canvas: string;
+    try {
+        // 図の高さの行を作れないと、後の内容が図に重なる。
+        if (Math.ceil(height / EMU_PER_TWIP) > MAX_LINE_TWIPS) throw new Error('it is taller than 55.8 cm, the highest line Word allows');
+        canvas = drawioCanvasXml(diagram, { id, width, height, alt: image.alt, ...place }, {
+            nextId: () => ++state.drawingId, baseFont: state.input.model.base.fonts[0] ?? FALLBACK_FONT, name: `draw.io ${state.diagramCount + 1}`, alt: ''
+        });
+    } catch (error) {
+        // 1つの図の失敗で文書全体を失敗させず、画像のまま置く。
+        const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0];
+        state.input.warnings?.push(`A draw.io diagram could not be converted to Word shapes and was placed as a picture (${reason})${image.alt ? `: ${image.alt.slice(0, 200)}` : ''}`);
+        return `<w:r>${picture}</w:r>`;
+    }
+    state.diagramCount += 1;
+    state.diagramHeight = height;
+    return `<w:r><mc:AlternateContent><mc:Choice Requires="wpc">${canvas}</mc:Choice><mc:Fallback>${picture}</mc:Fallback></mc:AlternateContent></w:r>`;
+}
+
+/**
+ * 画像を行内の図（w:drawing）にする。
+ * @param relationship - 画像の関係ID。
+ * @param id - 図のid。
+ * @param name - 画像のファイル名。
+ * @param alt - 代替テキスト（エスケープ済み）。
+ * @param width - 幅（EMU）。
+ * @param height - 高さ（EMU）。
+ * @returns w:drawing要素。
+ */
+function pictureXml(relationship: string, id: number, name: string, alt: string, width: number, height: number): string {
+    return '<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
         + `<wp:extent cx="${width}" cy="${height}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>`
         + `<wp:docPr id="${id}" name="Picture ${id}" descr="${alt}"/>`
         + '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>'
         + '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>'
-        + `<pic:nvPicPr><pic:cNvPr id="${id}" name="image${index + 1}.${media.extension}" descr="${alt}"/><pic:cNvPicPr/></pic:nvPicPr>`
+        + `<pic:nvPicPr><pic:cNvPr id="${id}" name="${name}" descr="${alt}"/><pic:cNvPicPr/></pic:nvPicPr>`
         + `<pic:blipFill><a:blip r:embed="${relationship}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>`
         + `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>`
-        + '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+        + '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>';
 }
 
 /**

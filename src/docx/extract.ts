@@ -8,7 +8,7 @@
  * Wordがそのまま扱えない要素（Mermaid、SVG・WebP画像、リモート画像、OMMLへ変換できない数式）には
  * `data-mve-docx-raster`属性を付け、Node側が要素のスクリーンショットでPNG化する。DOMへの変更はこの属性と、
  * rasterMath指定時（XLSX）に独立数式の描画幅を式の幅へ縮める指定（style.display）だけに限る。
- * svgSources指定時（XLSXの--xlsx-drawio-shapes）は、data URLのSVG画像の原文も画像の情報に入れる（DOMは変えない）。
+ * svgSources指定時（--docx-drawio-shapes・--xlsx-drawio-shapes）は、data URLのSVG画像の原文も画像の情報に入れる（DOMは変えない）。
  */
 import type {
     DocxBlock, DocxBorder, DocxImage, DocxInline, DocxListFormat, DocxModel, DocxNumbering, DocxParagraph, DocxRunStyle,

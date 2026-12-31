@@ -1,8 +1,9 @@
 /**
- * @fileoverview draw.ioの図（drawioSource.tsで読んだセル）を、Excelの図形で描ける中間表現へ変換する。実行境界: Node（CLI）。
+ * @fileoverview draw.ioの図（drawioSource.tsで読んだセル）を、Excel・Wordの図形で描ける中間表現へ変換する。実行境界: Node（CLI）。
+ * 標準図形・コネクタはExcelとWordで同じDrawingMLのため、中間表現もXLSXとDOCXで共有する。
  *
  * 入力はSVGの文字列、出力は図形（標準図形・フリーフォーム・文字枠）と線（直線・折れ線・曲線、矢印付き）の並びで、
- * 座標はdraw.ioのモデル座標（CSSピクセル相当）のまま持つ。DrawingMLへの書き出しは drawioXml.ts が行う。
+ * 座標はdraw.ioのモデル座標（CSSピクセル相当）のまま持つ。DrawingMLへの書き出しは drawioXml.ts（Wordは src/docx/drawioXml.ts）が行う。
  *
  * 変換の規則:
  * - 頂点は、draw.ioの図形名を最も近いExcelの標準図形へ対応付ける。`shape=stencil(...)`（図形の輪郭を埋め込んだ独自の形）は
@@ -14,8 +15,9 @@
  * 不変条件: ファイル・ネットワークを読まない。図が壊れている場合は例外にし、呼び出し側が画像へ戻す。
  */
 import { decodeHTML } from 'entities';
+import type { DocxImage } from '../docx/model';
 import {
-    createInflateBudget, inflateDrawioText, parseXml, readDrawioSource,
+    createInflateBudget, inflateDrawioText, parseXml, readDrawioSource, svgTextFromDataUrl,
     type DrawioCell, type DrawioPage, type DrawioPoint, type InflateBudget, type XmlElement
 } from './drawioSource';
 
@@ -396,11 +398,12 @@ interface ConversionNotes {
 /**
  * SVGがdraw.ioの図なら、Excelの図形の中間表現へ変換する。
  * @param svg - SVG文書の文字列。
- * @param warnings - 近似した内容の警告の追加先（図ごとに最大3件）。
+ * @param warnings - 近似した内容の警告の追加先（図ごとに最大4件）。
+ * @param app - 警告に書く、図形を描くアプリの名前。
  * @returns 変換した図。draw.ioの図を含まないSVGならundefined。
  * @throws Error - 図が壊れている、描ける要素がない、SVGに表示されたページを特定できない場合。呼び出し側は画像へ戻す。
  */
-export function convertDrawioSvg(svg: string, warnings: string[]): DrawioDrawing | undefined {
+export function convertDrawioSvg(svg: string, warnings: string[], app: 'Excel' | 'Word' = 'Excel'): DrawioDrawing | undefined {
     const budget = createInflateBudget();
     const source = readDrawioSource(svg, budget);
     if (!source) return undefined;
@@ -414,12 +417,36 @@ export function convertDrawioSvg(svg: string, warnings: string[]): DrawioDrawing
     const { notes } = chosen;
     // SVGの寸法も書き出し（図を画像の枠へ収める縮尺）に使うため、寸法を付けた後の図を検査する。
     const drawing: DrawioDrawing = { ...nearOrigin(chosen.drawing), viewSize: source.viewSize };
-    validateDrawing(drawing);
-    if (notes.shapes.size) warnings.push(`A draw.io diagram has shapes with no Excel equivalent; they were drawn as rectangles: ${[...notes.shapes].sort().join(', ')}`);
-    if (notes.arrows.size) warnings.push(`A draw.io diagram has arrowheads with no Excel equivalent; they were omitted: ${[...notes.arrows].sort().join(', ')}`);
-    if (notes.hollowArrows.size) warnings.push(`A draw.io diagram has hollow arrowheads that Excel draws filled: ${[...notes.hollowArrows].sort().join(', ')}`);
-    if (notes.stencilElements.size) warnings.push(`A draw.io diagram has custom shape parts that Excel shapes cannot hold; they were omitted: ${[...notes.stencilElements].sort().join(', ')}`);
+    validateDrawing(drawing, app);
+    if (notes.shapes.size) warnings.push(`A draw.io diagram has shapes with no ${app} equivalent; they were drawn as rectangles: ${[...notes.shapes].sort().join(', ')}`);
+    if (notes.arrows.size) warnings.push(`A draw.io diagram has arrowheads with no ${app} equivalent; they were omitted: ${[...notes.arrows].sort().join(', ')}`);
+    if (notes.hollowArrows.size) warnings.push(`A draw.io diagram has hollow arrowheads that ${app} draws filled: ${[...notes.hollowArrows].sort().join(', ')}`);
+    if (notes.stencilElements.size) warnings.push(`A draw.io diagram has custom shape parts that ${app} shapes cannot hold; they were omitted: ${[...notes.stencilElements].sort().join(', ')}`);
     return drawing;
+}
+
+/**
+ * 画像がdraw.ioの図なら図形の中間表現へ変換する。1つの図の失敗で文書全体を失敗させず、画像のまま置いて警告する。
+ * @param image - 抽出した画像（抽出の指定svgSourcesでSVGの原文を持つもの）。
+ * @param warnings - 警告の追加先。
+ * @param app - 警告に書く、図形を描くアプリの名前。
+ * @returns 変換した図。SVGでない・draw.ioの図でない・変換できない場合はundefined。
+ */
+export function drawioDiagramOf(image: DocxImage, warnings: string[], app: 'Excel' | 'Word'): DrawioDrawing | undefined {
+    if (!image.svgSource) return undefined;
+    const svg = svgTextFromDataUrl(image.svgSource);
+    if (!svg) return undefined;
+    const label = image.alt ? `: ${image.alt.slice(0, 200)}` : '';
+    try {
+        const notes: string[] = [];
+        const drawing = convertDrawioSvg(svg, notes, app);
+        for (const note of notes) warnings.push(`${note}${label}`);
+        return drawing;
+    } catch (error) {
+        const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0];
+        warnings.push(`A draw.io diagram could not be converted to ${app} shapes and was placed as a picture (${reason})${label}`);
+        return undefined;
+    }
 }
 
 /**
@@ -1873,9 +1900,10 @@ function connectorOf(points: DrawioPoint[], curved: boolean): DrawioConnectorSha
  * ただし外接枠（bounds）には線の太さの半分を含めるため、線の太さが「上限（10万ピクセル）−図の大きさ」程度を超えると、
  * 外接枠が範囲を超えて画像へ戻る。座標の範囲は、原点から遠い図をnearOriginで原点の近くへ移した後の値で確かめる。
  * @param drawing - 変換した図。
+ * @param app - 例外の文言に書く、図形を描くアプリの名前。
  * @throws Error - 範囲外の値がある場合。
  */
-function validateDrawing(drawing: DrawioDrawing): void {
+function validateDrawing(drawing: DrawioDrawing, app: 'Excel' | 'Word'): void {
     /** 座標が有限で上限内か。 */
     const coordinate = (value: number): boolean => Number.isFinite(value) && Math.abs(value) <= MAX_COORDINATE;
     /** 寸法が0以上で上限内か。 */
@@ -1910,7 +1938,7 @@ function validateDrawing(drawing: DrawioDrawing): void {
     // 図の要素と同じ範囲に収まらなければ画像へ戻す。
     const viewOk = !drawing.viewSize || (size(drawing.viewSize.width) && size(drawing.viewSize.height));
     if (!viewOk || !rectOk(drawing.bounds) || !drawing.items.every(itemOk)) {
-        throw new Error('the diagram has coordinates, sizes, or line widths outside the range Excel accepts');
+        throw new Error(`the diagram has coordinates, sizes, or line widths outside the range ${app} accepts`);
     }
 }
 
