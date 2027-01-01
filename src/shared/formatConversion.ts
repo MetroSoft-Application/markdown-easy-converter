@@ -2484,7 +2484,7 @@ export function convertMarkdownToTextile(source: string): string {
     /**
      * コード本文をTextileのコードブロック（`bc.`、空行を含む本文は`bc..`）として出力する。言語は`bc(言語).`で書く。HTMLは使わない。
      * Markdownのコードブロックに付く見出し帯（言語名とコピーボタン）はTextileでは付かないが、構文の意味は同じなので`bc.`へ写す。
-     * 図（mermaid）と数式（math）も、Textileに描画の記法がないため、言語名付きのコードブロックとして原文を書く。
+     * 図（mermaid・plantuml）と数式（math）も、Textileに描画の記法がないため、言語名付きのコードブロックとして原文を書く。
      * 言語名がTextileの属性（`(class)`）として書けない文字を含む場合は言語名を付けない。
      * `bc..`は次の署名まで続くため、後ろが段落・見出し以外のブロック（リスト・表など）なら、空の段落`p. `を置いて閉じる。
      * @param body - コード本文の行。

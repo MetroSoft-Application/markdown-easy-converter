@@ -5,7 +5,7 @@
  *
  * 書式・配置・表示可否・画像寸法は、PDFと同じ印刷CSSを適用した計算済みスタイルと描画結果から読む。
  * Markdown由来の要素と生HTMLを区別せず扱えるようにし、PDFとDOCXで見た目の判断を揃えるため。
- * Wordがそのまま扱えない要素（Mermaid、SVG・WebP画像、リモート画像、OMMLへ変換できない数式）には
+ * Wordがそのまま扱えない要素（Mermaid・PlantUMLの図、SVG・WebP画像、リモート画像、OMMLへ変換できない数式）には
  * `data-mve-docx-raster`属性を付け、Node側が要素のスクリーンショットでPNG化する。DOMへの変更はこの属性と、
  * rasterMath指定時（XLSX）に独立数式の描画幅を式の幅へ縮める指定（style.display）だけに限る。
  * svgSources指定時（--docx-drawio-shapes・--xlsx-drawio-shapes）は、data URLのSVG画像の原文も画像の情報に入れる（DOMは変えない）。
@@ -423,7 +423,7 @@ function convertBlock(element: Element, context: BlockContext, output: DocxBlock
             // 枠より広い図（はみ出し）は本文幅に縮めて置くため中央にする。
             const align = figure.width >= box.width || Math.abs(left - right) <= 2 ? 'center' : left > right ? 'right' : undefined;
             const builder = new ParagraphBuilder(output, { ...paragraphTemplate(element, context), align }, context);
-            builder.add(rasterImage(svg, 'Mermaid diagram'));
+            builder.add(rasterImage(svg, element.classList.contains('plantuml') ? 'PlantUML diagram' : 'Mermaid diagram'));
             builder.flush();
             return;
         }

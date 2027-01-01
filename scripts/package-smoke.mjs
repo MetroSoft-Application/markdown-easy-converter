@@ -22,11 +22,11 @@ const npmCli = process.env.npm_execpath;
 /** リポジトリの絶対パス。 */
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 /**
- * 現行 0.1.0 の実測約 9.8 MB に余裕を持たせた圧縮サイズ上限。
- * woff / ttf の重複フォント (build.mjs の stripLegacyFontFormats) が再び混入すると約 18 MB になり、ここで検出する。
+ * 実測約 12.4 MB（PlantUML エンジンを含む）に余裕を持たせた圧縮サイズ上限。
+ * woff / ttf の重複フォント (build.mjs の stripLegacyFontFormats) が再び混入すると約 8 MB 増え、ここで検出する。
  */
 const maxTarballBytes = 13 * 1024 * 1024;
-/** 現行 0.1.0 の実測約 25 MB に余裕を持たせた展開サイズ上限。重複フォントが戻ると約 36 MB になる。 */
+/** 実測約 33.0 MB に対する展開サイズ上限（約 33.6 MB）。余裕は約 0.5 MB しかなく、依存を増やすときは上限か同梱物を見直す。 */
 const maxUnpackedBytes = 32 * 1024 * 1024;
 
 if (!npmCli) throw new Error('Run this script with npm run test:package.');
@@ -85,9 +85,10 @@ function inspectPack(pack, metadata) {
   const files = new Set(pack.files.map((file) => file.path));
   for (const required of [
     'package.json', 'README.md', 'LICENSE.md', 'browsers.json',
-    'dist/mve-convert.cjs', 'dist/api.cjs', 'dist/api.d.cts', 'dist/print-assets.css', 'dist/pele-render-worker.js',
+    'dist/mve-convert.cjs', 'dist/api.cjs', 'dist/api.d.cts', 'dist/print-assets.css', 'dist/pele-render-worker.js', 'dist/plantuml-engine.js',
     'dist/markdown-fallback.js', 'dist/output-replacements.js', 'dist/docx-extract.js', 'dist/syntax-conversion.cjs',
     'dist/third-party-licenses/README.md',
+    ...['viz-js', 'graphviz', 'expat', 'open-iconic', 'twemoji-graphics', 'apache-2.0'].map((name) => `dist/third-party-licenses/plantuml-core-components/${name}.txt`),
   ]) assert.ok(files.has(required), `missing package file: ${required}`);
   assert.ok([...files].some((file) => file.includes('/playwright-core@') && /LICENSE/i.test(file)),
     'Playwright license text is missing');

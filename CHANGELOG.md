@@ -51,3 +51,7 @@
 ## 1.0.1
 
 - Adds `--docx-drawio-shapes` to write draw.io diagrams in DOCX as editable Word shapes.
+
+## 1.0.2
+
+- Draws PlantUML code blocks as diagrams in every output format.

@@ -1,6 +1,6 @@
 # Markdown Easy Convert
 
-`mve-convert` turns Markdown and Textile into HTML, PDF, Word, Excel, and EPUB. It renders tables, footnotes, highlighted code, KaTeX math, and Mermaid diagrams. Your source files stay untouched.
+`mve-convert` turns Markdown and Textile into HTML, PDF, Word, Excel, and EPUB. It renders tables, footnotes, highlighted code, KaTeX math, and Mermaid and PlantUML diagrams. Your source files stay untouched.
 
 - Convert one document or a whole folder, or merge several documents into one file.
 - Edit the text, tables, and [draw.io diagrams](#drawio-diagrams) in Word and Excel.
@@ -153,7 +153,7 @@ An Excel file is one sheet of small square cells. The table shows what each elem
 | Code block | Shaded paragraphs | One shaded row for each line |
 | Table | Word table | One row for each table row; `001` stays `001` |
 | Table of contents | Word table of contents; to add page numbers, click it and press F9 | Links to the headings |
-| Image or Mermaid diagram | Picture in the text | Picture below the text or in the table cell |
+| Image, Mermaid diagram, or PlantUML diagram | Picture in the text | Picture below the text or in the table cell |
 | Equation | Word equation; if `mve-convert` cannot convert it, a picture, with a warning | Picture |
 | Link | Word link | First link of each row or table cell; the others are dropped, with a warning |
 | Footnote in Markdown | Word footnote | List at the end |
@@ -229,6 +229,23 @@ mve-convert:
 
 Put quotation marks around any value that contains a colon and a space. If the YAML is invalid, `mve-convert` prints the front matter as text and ignores its settings.
 
+### PlantUML diagrams
+
+Code blocks marked `plantuml` or `puml` become diagrams. You need neither Java nor a PlantUML server, and nothing is sent over the network. `@startuml` and `@enduml` are optional.
+
+````markdown
+```plantuml
+Alice -> Bob : Hello
+```
+````
+
+- `--mermaid-theme` also sets the colors of PlantUML diagrams. A diagram that contains `skinparam`, `<style>`, or `!theme` keeps its own colors. In the `dark` theme, so does a diagram with colored elements or text, such as `class A #pink`, or with a formula.
+- `!theme` accepts the themes that come with PlantUML, except `sunlust`. Themes made for dark pages, such as `cyborg`, need a background: put `!$BGCOLOR = "black"` before `!theme`.
+- Put one diagram in each code block.
+- `!include`, including the C4 library, is not supported. Some diagram types, such as `ditaa`, `dot`, and `latex`, are not supported either. Write `nwdiag` between `@startnwdiag` and `@endnwdiag`.
+- Images (`<img:...>`) are left out, with a warning. Formulas (`<latex>` and `<math>`) appear as plain text.
+- If a diagram cannot be drawn, an error message takes its place and the conversion continues.
+
 <a id="local-images"></a>
 
 ### Images
@@ -267,7 +284,7 @@ Command-line options override the [configuration file](#configuration-file).
 | `--title TEXT` | Set the title of a single input or a merged file. | [From the document](#title-and-front-matter) |
 | `--css PATH` | Add a CSS file. Repeatable. In `url()`, use `https:` or `data:` URLs; to restyle headings, add `!important`. | — |
 | `--theme light\|dark` | Color headings bright blue (`light`) or deep blue (`dark`). | `dark` |
-| `--mermaid-theme NAME` | Draw Mermaid diagrams in the `auto`, `default`, `dark`, or `neutral` theme. | `auto` |
+| `--mermaid-theme NAME` | Draw Mermaid and PlantUML diagrams in the `auto`, `default`, `dark`, or `neutral` theme. | `auto` |
 | `--language CODE` | Language of generated labels, such as the outline heading: `ja`, `en`, `zh-cn`, `ko`, `fr`, `de`, or `es`. The document text is not translated. | `en` |
 | `--front-matter auto\|render` | Hide YAML front matter (`auto`) or show it (`render`). | `auto` |
 
@@ -347,7 +364,7 @@ Relative paths start from the directory of the configuration file.
 | `renderFormat` | Read documents as `markdown`, `textile`, or `mixed` (Markdown that may contain Textile).<br>`auto` reads `.textile` files as `textile` and others as `mixed`. | `auto` |
 | `remoteImagesEnabled` | Show remote images written in Markdown or Textile syntax. | `true` |
 | `mermaidFontSize` | Size of Mermaid text, 8–48. | Mermaid default |
-| `previewFontFamily` | CSS fonts for HTML, EPUB, and Mermaid text. | Noto Sans JP, then Yu Gothic UI |
+| `previewFontFamily` | CSS fonts for HTML, EPUB, Mermaid, and PlantUML text. | Noto Sans JP, then Yu Gothic UI |
 
 ### `pdf`
 

@@ -17,6 +17,7 @@ import {
 import { decodeTextileCodeEntities, renderTextile } from '../../shared/textileAdapter';
 import { getMessages, type Messages, type SupportedLanguage } from '../../shared/messages';
 import { classifyShortValueTableCell } from '../../shared/tableShortValueFit';
+import { PLANTUML_LANGUAGES } from '../../shared/plantUmlSource';
 
 /**
  * 既定Markdown、Textile専用、Markdown優先の混在描画を区別する形式。
@@ -323,6 +324,9 @@ export function renderMarkdownUnsafeBlocks(
             if (language === 'mermaid') {
                 return `<div class="diagram-block mermaid" data-mermaid-source="${escapeAttribute(encodeURIComponent(text))}"></div>`;
             }
+            if (PLANTUML_LANGUAGES.has(language)) {
+                return `<div class="diagram-block plantuml" data-language="${language}" data-plantuml-source="${escapeAttribute(encodeURIComponent(text))}"></div>`;
+            }
             const highlighted = highlightCode?.(text, language) ?? escapeHtml(text);
             return `<figure class="code-figure" data-language="${escapeAttribute(language)}"><figcaption><span>${escapeHtml(language || messages.editor.plainText)}</span><button type="button" data-copy-code="true">${messages.renderer.copy}</button></figcaption><pre><code class="hljs language-${escapeAttribute(language)}">${highlighted}</code></pre></figure>`;
         };
@@ -427,7 +431,7 @@ export function renderMarkdownUnsafeBlocks(
                 html: `<div class="markdown-source-block" data-source-from="${range.from}" data-source-to="${range.to}">${rendered}</div>`,
                 headingOffset: token.type === 'heading' ? range.from : textileHeading?.offset,
                 headingId: token.type === 'heading' ? renderedHeadingId : renderedTextileHeadingId,
-                // コード/Mermaid本文と属性はrenderer.code内ですべてエスケープ済み。
+                // コード/図の本文と属性はrenderer.code内ですべてエスケープ済み。
                 requiresSanitization: token.type !== 'code'
             };
         }).filter(

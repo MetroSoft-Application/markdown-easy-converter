@@ -493,6 +493,7 @@
       "backToText": "本文へ戻る",
       "mathError": "数式の描画に失敗しました",
       "mermaidError": "Mermaid構文エラー",
+      "plantUmlError": "PlantUML図を描画できません",
       "mermaidRendering": "Mermaidを描画しています",
       "mermaidDiagramLabel": "Mermaid図: {description}",
       "alerts": {
@@ -1049,6 +1050,7 @@
       "backToText": "Back to text",
       "mathError": "Could not render the formula",
       "mermaidError": "Mermaid syntax error",
+      "plantUmlError": "Could not render the PlantUML diagram",
       "mermaidRendering": "Rendering Mermaid diagram",
       "mermaidDiagramLabel": "Mermaid diagram: {description}",
       "alerts": {
@@ -1605,6 +1607,7 @@
       "backToText": "返回正文",
       "mathError": "公式渲染失败",
       "mermaidError": "Mermaid语法错误",
+      "plantUmlError": "无法渲染PlantUML图表",
       "mermaidRendering": "正在渲染Mermaid图表",
       "mermaidDiagramLabel": "Mermaid 图表：{description}",
       "alerts": {
@@ -2161,6 +2164,7 @@
       "backToText": "본문으로 돌아가기",
       "mathError": "수식을 렌더링할 수 없습니다",
       "mermaidError": "Mermaid 구문 오류",
+      "plantUmlError": "PlantUML 다이어그램을 렌더링할 수 없습니다",
       "mermaidRendering": "Mermaid 다이어그램을 렌더링하는 중",
       "mermaidDiagramLabel": "Mermaid 다이어그램: {description}",
       "alerts": {
@@ -2717,6 +2721,7 @@
       "backToText": "Retour au texte",
       "mathError": "Échec du rendu de la formule.",
       "mermaidError": "Échec du rendu Mermaid.",
+      "plantUmlError": "Échec du rendu PlantUML.",
       "mermaidRendering": "Rendu du diagramme Mermaid en cours",
       "mermaidDiagramLabel": "Diagramme Mermaid : {description}",
       "alerts": {
@@ -3273,6 +3278,7 @@
       "backToText": "Zurück zum Text",
       "mathError": "Formel konnte nicht dargestellt werden.",
       "mermaidError": "Mermaid konnte nicht dargestellt werden.",
+      "plantUmlError": "PlantUML konnte nicht dargestellt werden.",
       "mermaidRendering": "Mermaid-Diagramm wird gerendert",
       "mermaidDiagramLabel": "Mermaid-Diagramm: {description}",
       "alerts": {
@@ -3829,6 +3835,7 @@
       "backToText": "Volver al texto",
       "mathError": "No se pudo representar la fórmula.",
       "mermaidError": "No se pudo representar Mermaid.",
+      "plantUmlError": "No se pudo representar PlantUML.",
       "mermaidRendering": "Representando diagrama Mermaid",
       "mermaidDiagramLabel": "Diagrama Mermaid: {description}",
       "alerts": {

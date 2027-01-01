@@ -1,6 +1,6 @@
 {
   "name": "@metrosoft/markdown-easy-converter",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "CLI and Node.js library for converting Markdown, Textile, and Marp documents to HTML, PDF, DOCX, EPUB, and XLSX",
   "keywords": [
     "markdown",
@@ -44,6 +44,7 @@
     "dist/api.d.cts",
     "dist/print-assets.css",
     "dist/pele-render-worker.js",
+    "dist/plantuml-engine.js",
     "dist/markdown-fallback.js",
     "dist/output-replacements.js",
     "dist/docx-extract.js",
@@ -58,6 +59,7 @@
     "@fontsource/noto-sans-jp": "5.3.0",
     "@fontsource/noto-sans-mono": "5.3.0",
     "@marp-team/marp-core": "4.4.0",
+    "@plantuml/core": "1.2026.10",
     "@types/node": "24.13.3",
     "dompurify": "3.5.0",
     "entities": "4.5.0",
@@ -76,7 +78,7 @@
     "prepack": "npm run build",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && npm run test:run",
-    "test:run": "node --test test/api.test.mjs test/cli.test.mjs test/html.test.mjs test/pdf.test.mjs test/docx.test.mjs test/epub.test.mjs test/merge.test.mjs test/print-assets.test.mjs test/syntax-conversion.test.mjs && node --test test/xlsx.test.mjs",
+    "test:run": "node --test test/plantuml.test.mjs test/xlsx.test.mjs && node --test test/api.test.mjs test/cli.test.mjs test/html.test.mjs test/pdf.test.mjs test/docx.test.mjs test/epub.test.mjs test/merge.test.mjs test/print-assets.test.mjs test/syntax-conversion.test.mjs",
     "test:package": "node scripts/package-smoke.mjs"
   }
 }

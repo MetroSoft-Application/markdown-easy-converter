@@ -3,7 +3,7 @@
  * 実行境界: shared（CLIの記法変換からNode.js側で呼ぶ。DOMに依存しない文字列処理だけで実装する）。
  * CLIの複製は拡張機能の同名ファイルと同じ規則を保つ。規則を直すときは両方を揃える。
  * 呼び出し側（renderer/markdown/conversionWithFallback）は、原文が生HTMLの単位だけにこの規則を使う。記法で書かれた単位を
- * HTMLへ変換することはない。描画HTMLには元のソースが属性（`data-mermaid-source`・`data-math-source`）や要素の形
+ * HTMLへ変換することはない。描画HTMLには元のソースが属性（`data-mermaid-source`・`data-plantuml-source`・`data-math-source`）や要素の形
  * （コードの言語、脚注の番号、Textileの配置指定など）として残っているため、その規則の逆をたどって記法へ戻せる。
  * 不変条件: 認識できない形のHTMLはundefinedを返し、呼び出し側は原文の生HTMLのまま残す。記法で表せない一部の要素
  * （`<kbd>`など）は、原文と同じHTMLのタグのまま書く。
@@ -132,7 +132,7 @@ function meaningfulChildren(element: HtmlElement): HtmlNode[] {
 function isListItemBlock(element: HtmlElement): boolean {
     return ['p', 'ul', 'ol', 'blockquote', 'figure', 'pre', 'table', 'hr', 'nav', 'section', 'aside'].includes(element.tag)
         || /^h[1-6]$/.test(element.tag)
-        || (element.tag === 'div' && (hasClass(element, 'mermaid') || hasClass(element, 'page-break')))
+        || (element.tag === 'div' && (hasClass(element, 'mermaid') || hasClass(element, 'plantuml') || hasClass(element, 'page-break')))
         || (element.tag === 'span' && hasClass(element, 'math-block'));
 }
 
@@ -291,7 +291,7 @@ function inlineToMarkdown(nodes: readonly HtmlNode[], keepNewlines = false): str
 
 /**
  * Markdownのプレビューが描画したHTMLのうち、順変換が書き出した形を、Markdownの記法へ戻す。
- * 対象: Mermaid図、コードブロック（見出し帯付き）、数式、タスクリスト、注記、脚注一覧、目次、改ページ、
+ * 対象: Mermaid図、PlantUML図、コードブロック（見出し帯付き）、数式、タスクリスト、注記、脚注一覧、目次、改ページ、
  * 見出し・段落・引用・リスト・表・水平線と、その中のインライン記法。
  * @param html - 1ブロック分のHTML。
  * @param eol - 生成する複数行の改行コード。
@@ -362,6 +362,10 @@ function blockToMarkdown(node: HtmlElement, eol: string, headingIds: boolean): s
     if (node.tag === COMMENT_TAG) return `<!--${node.attrs.text}-->`;
     if (node.tag === 'div' && hasClass(node, 'mermaid') && node.attrs['data-mermaid-source'] !== undefined) {
         return ['```mermaid', ...safeDecodeURIComponent(node.attrs['data-mermaid-source']).split(/\r\n|\r|\n/), '```'].join(eol);
+    }
+    if (node.tag === 'div' && hasClass(node, 'plantuml') && node.attrs['data-plantuml-source'] !== undefined) {
+        const language = node.attrs['data-language'] === 'puml' ? 'puml' : 'plantuml';
+        return ['```' + language, ...safeDecodeURIComponent(node.attrs['data-plantuml-source']).split(/\r\n|\r|\n/), '```'].join(eol);
     }
     if (node.tag === 'figure' && hasClass(node, 'code-figure')) {
         const pre = node.children.find((child): child is HtmlElement => typeof child !== 'string' && child.tag === 'pre');

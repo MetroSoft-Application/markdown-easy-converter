@@ -573,6 +573,7 @@ describe('htmlToMarkdown', () => {
   test('restores blocks from the information that the preview HTML keeps', () => {
     assert.equal(api.htmlToMarkdown('<div class="diagram-block mermaid" data-mermaid-source="graph%20TD%0A%20%20A--%3EB"></div>', '\n'),
       '```mermaid\ngraph TD\n  A-->B\n```');
+    assert.equal(api.htmlToMarkdown('<div class="diagram-block plantuml" data-language="puml" data-plantuml-source="A%20-%3E%20B"></div>', '\n'), '```puml\nA -> B\n```');
     assert.equal(api.htmlToMarkdown('<span class="math-node math-block" data-math-source="x%5E2"><span>rendered</span></span>', '\n'),
       '$$\nx^2\n$$');
     assert.equal(api.htmlToMarkdown('<ul><li><input disabled="" type="checkbox"> a</li><li><input checked="" disabled="" type="checkbox"> b</li></ul>', '\n'),
@@ -721,6 +722,8 @@ describe('comparePreviewBlocks meaning equivalences (conversion without HTML)', 
     ['task list', '- [ ] todo\n- [x] done\n', 'mixed', '* [ ] todo\n* [x] done\n', 'textile'],
     ['task list with an uppercase mark', '- [X] done\n', 'mixed', '* [x] done\n', 'textile'],
     ['mermaid diagram', '```mermaid\ngraph TD\n  A-->B\n```\n', 'mixed', 'bc(mermaid). graph TD\n  A-->B\n', 'textile'],
+    ['plantuml diagram', '```plantuml\nA -> B\n```\n', 'mixed', 'bc(plantuml). A -> B\n', 'textile'],
+    ['puml diagram', '```puml\nA -> B\n```\n', 'mixed', 'bc(puml). A -> B\n', 'textile'],
     ['inline math', 'in $x^2$ ok\n', 'mixed', 'in ==$x&#94;2$== ok\n', 'textile'],
     ['display math', '$$\nx^2 + y^2\n$$\n', 'mixed', 'bc(math). x^2 + y^2\n', 'textile'],
     ['table of contents', '[TOC]\n\n# H\n', 'mixed', '[TOC]\n\nh1. H\n', 'textile'],
@@ -742,6 +745,7 @@ describe('comparePreviewBlocks meaning equivalences (conversion without HTML)', 
   for (const [name, left, leftFormat, right, rightFormat] of [
     ['task mark', '- [ ] todo\n', 'mixed', '* [x] todo\n', 'textile'],
     ['mermaid source', '```mermaid\ngraph TD\n  A-->B\n```\n', 'mixed', 'bc(mermaid). graph TD\n  A-->C\n', 'textile'],
+    ['plantuml source', '```plantuml\nA -> B\n```\n', 'mixed', 'bc(plantuml). A -> C\n', 'textile'],
     ['math source', 'in $x^2$ ok\n', 'mixed', 'in ==$x&#94;3$== ok\n', 'textile'],
     ['callout type', '> [!NOTE]\\\n> body\n', 'mixed', 'bq. [!TIP]\nbody\n', 'textile'],
     ['abbreviation text', 'ABC(Desc) x\n', 'textile', 'ABC(Other) x\n', 'mixed'],

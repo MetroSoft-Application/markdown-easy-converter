@@ -1857,6 +1857,9 @@ export interface Messages {
          */
         mermaidError: string;
 
+        /** 描画できなかったPlantUMLの図の代わりに表示する見出し。 */
+        plantUmlError: string;
+
         /** 描画中のMermaid図に付けるアクセシブルな状態文言。 */
         mermaidRendering: string;
 

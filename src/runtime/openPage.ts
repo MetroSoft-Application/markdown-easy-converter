@@ -1,5 +1,5 @@
 /**
- * @fileoverview コンテキストが閉じられても必ず完了する、ページの作成。変換（src/main.ts）とMermaidの描画（peleMermaid.ts）で使う。
+ * @fileoverview コンテキストが閉じられても必ず完了する、ページの作成。変換（src/main.ts）と図の描画（peleMermaid.ts、plantUml.ts）で使う。
  * 実行境界: Node。
  */
 import type { BrowserContext, Page } from 'playwright-core';

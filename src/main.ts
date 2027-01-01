@@ -15,6 +15,7 @@ import { renderEpub } from './epub';
 import { renderXlsx } from './xlsx/render';
 import type { PdfDocumentInfo } from './pdfInfo';
 import { closePeleRenderer, MermaidDiagramError, renderPeleMermaid } from './runtime/peleMermaid';
+import { closePlantUmlRenderer, PlantUmlDiagramError, renderPlantUml } from './runtime/plantUml';
 import { openPage } from './runtime/openPage';
 import { MAX_IMAGE_COUNT, MAX_MERMAID_IMAGE_BYTES, resolveMermaidImageSources } from './runtime/mermaidImages';
 import { namespaceMermaidSvg } from './shared/mermaidSvg';
@@ -669,10 +670,85 @@ async function resolveDiagramImages(
     return resolved;
 }
 
+/** 文書の中で図として描画するコードブロックの種類。 */
+type DiagramKind = 'mermaid' | 'plantuml';
+
+/** 警告に使う図の種類の名前。 */
+const DIAGRAM_NAMES: Readonly<Record<DiagramKind, string>> = { mermaid: 'Mermaid', plantuml: 'PlantUML' };
+
 /**
- * DOMPurifyを含む既存のブラウザーレンダラーを実行してから、既存のPele図表ワーカーを実行する。
+ * 描画できなかった図の代わりに出力へ埋め込む情報。
+ * reasonは`MermaidDiagramError`・`PlantUmlDiagramError`のmessageで、ソース本文や依存関係の詳細を含まない安全な文言に限る。
+ */
+interface DiagramFailure {
+    reason: string;
+}
+
+/**
+ * 図を1つ描画する。構文エラーなど図そのものの失敗は、警告を出して失敗の情報を返し、文書の出力を続けさせる。
+ * キャンセル、ブラウザーやWorkerの障害は文書全体を出力できないため、例外を伝播して中断する。
+ * @param kind - 図の種類。
+ * @param source - 図のソース。
+ * @param place - 警告に示す図の位置（`2`、`1 on slide 2`など）。番号は図の種類ごとに数える。
+ * @param idPrefix - SVG内のIDに付ける接頭辞。1つの出力の中で一意にする。
+ * @param sourceFile - 図の画像の相対参照の基準となる文書。
+ * @param args - 配色、フォント、ブラウザー、警告の通知先を持つ変換要求。
+ * @returns SVG、または失敗の情報。
+ */
+async function renderDiagram(
+    kind: DiagramKind, source: string, place: string, idPrefix: string, sourceFile: string, args: Arguments
+): Promise<string | DiagramFailure> {
+    const theme = args.mermaidTheme === 'auto' ? 'default' : args.mermaidTheme;
+    const acquireBrowser = () => acquirePdfBrowser(args.language, args.browserPath, args.browserTimeoutMs);
+    try {
+        if (kind === 'plantuml') {
+            // エンジンは画像を取り込めず、代わりの文字を描く。Mermaidの画像と同じく、欠けたことを警告する。
+            if (/<img:/i.test(source)) {
+                (args.onWarning ?? console.warn)(`PlantUML diagram ${place} contains an image (<img:...>), which is not supported.`);
+            }
+            return await renderPlantUml(source, {
+                theme, fontFamily: args.fontFamily ?? '', idPrefix, enginePath: path.join(assetDir, 'plantuml-engine.js'),
+                acquireBrowser, signal: args.signal
+            });
+        }
+        const { svg } = await renderPeleMermaid(source, theme, path.join(assetDir, 'pele-render-worker.js'), acquireBrowser, args.signal, {
+            fontFamily: args.fontFamily ?? '',
+            fontSize: args.mermaidFontSize,
+            resourceScope: sourceFile,
+            resolveImages: (sources, signal) => resolveDiagramImages(sources, signal, sourceFile, args)
+        });
+        return namespaceMermaidSvg(svg, idPrefix);
+    } catch (error) {
+        if (!(error instanceof MermaidDiagramError) && !(error instanceof PlantUmlDiagramError)) throw error;
+        (args.onWarning ?? console.warn)(`${DIAGRAM_NAMES[kind]} diagram ${place} could not be rendered (${error.message}); an error message was embedded instead.`);
+        return { reason: error.message };
+    }
+}
+
+/**
+ * 図の種類ごとの番号（1から）を、文書に現れる順に付ける。
+ * @param kinds - 文書に現れる順の図の種類。
+ * @returns 各図の番号。
+ */
+function numberDiagrams(kinds: readonly DiagramKind[]): number[] {
+    const counts: Record<DiagramKind, number> = { mermaid: 0, plantuml: 0 };
+    return kinds.map((kind) => counts[kind] += 1);
+}
+
+/**
+ * 描画できなかった図の代わりに表示する、図の種類ごとの見出し。
+ * @param args - 表示言語を持つ変換要求。
+ * @returns ローカライズ済みの見出し。
+ */
+function diagramErrorMessages(args: Arguments): Record<DiagramKind, string> {
+    const { mermaidError, plantUmlError } = getMessages(args.language).renderer;
+    return { mermaid: mermaidError, plantuml: plantUmlError };
+}
+
+/**
+ * DOMPurifyを含む既存のブラウザーレンダラーを実行してから、図（Mermaid・PlantUML）を描画する。
  * ブラウザー起動を繰り返さないようPageを再利用する。`markdown`はfront matterを除去済みの本文を渡す。
- * 構文エラーなど`MermaidDiagramError`で失敗した図は、`data-mermaid-status="error"`と`pre.mermaid-error-message`の
+ * 構文エラーなどで失敗した図は、`data-<種類>-status="error"`と`pre.<種類>-error-message`の
  * エラー表示（ローカライズ済みの見出しと失敗理由）へ置き換えて出力を続け、stderrへ警告する。
  * キャンセルや描画ページを用意できないブラウザー・Workerの障害は例外として呼び出し側へ伝播する。
  * @param diagramNamespace - 図のSVG内のIDに付ける接頭辞。`<接頭辞>-<図の番号>`で一意にする。
@@ -702,70 +778,56 @@ async function renderMarkdownFile(
     const diagrams = await page.evaluate((markup) => {
         const root = document.createElement('div');
         root.innerHTML = markup;
-        return [...root.querySelectorAll<HTMLElement>('[data-mermaid-source]')].map((node) =>
-            decodeURIComponent(node.dataset.mermaidSource ?? ''));
+        return [...root.querySelectorAll<HTMLElement>('[data-mermaid-source],[data-plantuml-source]')].map((node) => {
+            const kind: DiagramKind = node.dataset.mermaidSource === undefined ? 'plantuml' : 'mermaid';
+            const encoded = node.dataset[`${kind}Source`] ?? '';
+            // 生HTMLに書かれた属性は、エンコードが壊れていることがある。文書全体を失敗させず、そのままの文字列を図として扱う。
+            try {
+                return { kind, source: decodeURIComponent(encoded) };
+            } catch {
+                return { kind, source: encoded };
+            }
+        });
     }, html);
     if (!diagrams.length) return prepareExportHtml(html);
 
-    // 構文エラーなど図そのものの失敗は、プレビューと同じく図単位のエラー表示へ置き換えて文書の出力を続ける。
-    // キャンセル、ブラウザーやWorkerの障害は文書全体を出力できないため、従来どおり例外を伝播して中断する。
-    const rendered = await Promise.all(diagrams.map(async (source, index): Promise<string | MermaidDiagramFailure> => {
-        let result: Awaited<ReturnType<typeof renderPeleMermaid>>;
-        try {
-            result = await renderPeleMermaid(
-                source, args.mermaidTheme === 'auto' ? 'default' : args.mermaidTheme,
-                path.join(assetDir, 'pele-render-worker.js'),
-                () => acquirePdfBrowser(args.language, args.browserPath, args.browserTimeoutMs), args.signal, {
-                fontFamily: args.fontFamily ?? '',
-                fontSize: args.mermaidFontSize,
-                resourceScope: sourceFile,
-                resolveImages: (sources, signal) => resolveDiagramImages(sources, signal, sourceFile, args)
-            }
-            );
-        } catch (error) {
-            if (!(error instanceof MermaidDiagramError)) throw error;
-            (args.onWarning ?? console.warn)(`Mermaid diagram ${index + 1} could not be rendered (${error.message}); an error message was embedded instead.`);
-            return { reason: error.message };
-        }
-        return namespaceMermaidSvg(result.svg, `${diagramNamespace}-${index}`);
-    }));
-    return prepareExportHtml(await page.evaluate(({ markup, svgs, errorMessage }) => {
+    const numbers = numberDiagrams(diagrams.map((diagram) => diagram.kind));
+    const rendered = await Promise.all(diagrams.map(({ kind, source }, index) =>
+        renderDiagram(kind, source, String(numbers[index]), `${diagramNamespace}-${index}`, sourceFile, args)));
+    return prepareExportHtml(await page.evaluate(({ markup, svgs, kinds, errorMessages }) => {
         const root = document.createElement('div');
         root.innerHTML = markup;
-        const nodes = root.querySelectorAll<HTMLElement>('[data-mermaid-source]');
+        const nodes = root.querySelectorAll<HTMLElement>('[data-mermaid-source],[data-plantuml-source]');
         nodes.forEach((node, index) => {
             const svg = svgs[index];
+            const kind = kinds[index];
             if (typeof svg !== 'string') {
                 // プレビューのエラー表示とclass・roleを揃え、文言はHTMLとして解釈させずtextContentで入れる。
                 const message = document.createElement('pre');
-                message.className = 'mermaid-error-message';
+                message.className = `${kind}-error-message`;
                 message.setAttribute('role', 'alert');
-                message.textContent = `${errorMessage}\n${svg.reason}`;
+                message.textContent = `${errorMessages[kind]}\n${svg.reason}`;
                 node.replaceChildren(message);
-                node.setAttribute('data-mermaid-status', 'error');
+                node.setAttribute(`data-${kind}-status`, 'error');
                 return;
             }
             node.innerHTML = svg;
-            node.setAttribute('data-mermaid-status', 'ready');
+            node.setAttribute(`data-${kind}-status`, 'ready');
         });
         return root.innerHTML;
-    }, { markup: html, svgs: rendered, errorMessage: getMessages(args.language).renderer.mermaidError }));
+    }, { markup: html, svgs: rendered, kinds: diagrams.map((diagram) => diagram.kind), errorMessages: diagramErrorMessages(args) }));
 }
 
 /**
- * 描画できなかったMermaid図の代わりに出力へ埋め込む情報。
- * reasonは`MermaidDiagramError`のmessageで、ソース本文や依存関係の詳細を含まない安全な文言に限る。
- */
-interface MermaidDiagramFailure {
-    reason: string;
-}
-
-/**
- * Marpスライド内でMermaid図を描画できなかったときのエラー表示用CSS。
+ * Marpスライド内で図を描画できなかったときのエラー表示用CSS。
  * エディターのMarpプレビュー（MarpPreview.tsx）が使う配色・余白と一致させ、プレビューとPDFの見た目を揃える。
+ * @param kind - 図の種類。
+ * @returns その種類のエラー表示に付けるCSS。
  */
-const MARP_MERMAID_ERROR_CSS = '.mve-marp-slide .mve-marp-mermaid-error{display:block;color:#b42318}'
-    + '.mve-marp-slide .mve-marp-mermaid-error-message{margin:.4em 0;white-space:pre-wrap}';
+function marpDiagramErrorCss(kind: DiagramKind): string {
+    return `.mve-marp-slide .mve-marp-${kind}-error{display:block;color:#b42318}`
+        + `.mve-marp-slide .mve-marp-${kind}-error-message{margin:.4em 0;white-space:pre-wrap}`;
+}
 
 /**
  * Marp YAMLのルート設定だけを有効として認識する。
@@ -780,7 +842,7 @@ function parseMarpFrontMatter(yaml: string): boolean {
 
 /**
  * MarpのスライドをMarp Coreで描き、PDFのページ単位へ包む。
- * 構文エラーなど`MermaidDiagramError`で失敗した図は、エディターのMarpプレビューと同じく元のコードブロックと
+ * 構文エラーなどで失敗した図は、エディターのMarpプレビューと同じく元のコードブロックと
  * エラー文言（ローカライズ済みの見出しと失敗理由）を並べた表示へ置き換えて出力を続け、stderrへ警告する。
  * キャンセルや描画ページを用意できないブラウザー・Workerの障害は例外として伝播する。
  */
@@ -789,7 +851,7 @@ async function renderMarpPdf(
 ): Promise<{ html: string; css: string }> {
     const rendered = renderMarpMarkdown(markdown, '');
     const slides: string[] = [];
-    let hasDiagramError = false;
+    const failedKinds = new Set<DiagramKind>();
     for (let index = 0; index < rendered.slides.length; index += 1) {
         const slide = rendered.slides[index];
         const blocks = await page.evaluate((markup) => {
@@ -797,52 +859,40 @@ async function renderMarpPdf(
             root.innerHTML = markup;
             return [...root.querySelectorAll('pre')].flatMap((pre, position) => {
                 const code = pre.querySelector('code');
-                return code && [...code.classList].some((name) => /^(?:language|lang)-mermaid$/i.test(name))
-                    ? [{ position, source: code.textContent ?? '' }] : [];
+                const language = code && [...code.classList]
+                    .map((name) => /^(?:language|lang)-(mermaid|plantuml|puml)$/i.exec(name)?.[1].toLowerCase()).find(Boolean);
+                if (!code || !language) return [];
+                const kind: DiagramKind = language === 'mermaid' ? 'mermaid' : 'plantuml';
+                return [{ position, kind, source: code.textContent ?? '' }];
             });
         }, slide);
-        // 通常文書と同じく、図そのものの失敗だけを図単位のエラー表示へ置き換え、基盤の障害は伝播して中断する。
-        const svgs = await Promise.all(blocks.map(async (block, blockIndex): Promise<string | MermaidDiagramFailure> => {
-            let result: Awaited<ReturnType<typeof renderPeleMermaid>>;
-            try {
-                result = await renderPeleMermaid(
-                    block.source, args.mermaidTheme === 'auto' ? 'default' : args.mermaidTheme,
-                    path.join(assetDir, 'pele-render-worker.js'),
-                    () => acquirePdfBrowser(args.language, args.browserPath, args.browserTimeoutMs), args.signal, {
-                    fontFamily: args.fontFamily ?? '',
-                    fontSize: args.mermaidFontSize,
-                    resourceScope: sourceFile,
-                    resolveImages: (sources, signal) => resolveDiagramImages(sources, signal, sourceFile, args)
-                }
-                );
-            } catch (error) {
-                if (!(error instanceof MermaidDiagramError)) throw error;
-                (args.onWarning ?? console.warn)(`Mermaid diagram ${blockIndex + 1} on slide ${index + 1} could not be rendered (${error.message}); an error message was embedded instead.`);
-                return { reason: error.message };
-            }
-            return namespaceMermaidSvg(result.svg, `cli-marp-${index}-${block.position}`);
-        }));
-        if (svgs.some((svg) => typeof svg !== 'string')) hasDiagramError = true;
-        slides.push(await page.evaluate(({ markup, positions, diagrams, errorMessage }) => {
+        const numbers = numberDiagrams(blocks.map((block) => block.kind));
+        const svgs = await Promise.all(blocks.map((block, blockIndex) => renderDiagram(
+            block.kind, block.source, `${numbers[blockIndex]} on slide ${index + 1}`, `cli-marp-${index}-${block.position}`, sourceFile, args)));
+        svgs.forEach((svg, blockIndex) => {
+            if (typeof svg !== 'string') failedKinds.add(blocks[blockIndex].kind);
+        });
+        slides.push(await page.evaluate(({ markup, positions, kinds, diagrams, errorMessages }) => {
             const root = document.createElement('div');
             root.innerHTML = markup;
             const pre = [...root.querySelectorAll('pre')];
             positions.forEach((position, blockIndex) => {
                 const source = pre[position];
                 const diagram = diagrams[blockIndex];
+                const kind = kinds[blockIndex];
                 const container = document.createElement('div');
                 if (typeof diagram !== 'string') {
                     // エディターのMarpプレビューとclass・role・要素構成を揃え、文言はHTMLとして解釈させずtextContentで入れる。
-                    container.className = 'mve-marp-mermaid mve-marp-mermaid-error';
+                    container.className = `mve-marp-${kind} mve-marp-${kind}-error`;
                     container.setAttribute('role', 'group');
                     if (source) container.append(source.cloneNode(true));
                     const message = document.createElement('p');
-                    message.className = 'mve-marp-mermaid-error-message';
+                    message.className = `mve-marp-${kind}-error-message`;
                     message.setAttribute('role', 'alert');
-                    message.textContent = `${errorMessage}\n${diagram.reason}`;
+                    message.textContent = `${errorMessages[kind]}\n${diagram.reason}`;
                     container.append(message);
                 } else {
-                    container.className = 'mve-marp-mermaid';
+                    container.className = `mve-marp-${kind}`;
                     container.setAttribute('role', 'img');
                     container.innerHTML = diagram;
                 }
@@ -852,14 +902,15 @@ async function renderMarpPdf(
         }, {
             markup: slide,
             positions: blocks.map((block) => block.position),
+            kinds: blocks.map((block) => block.kind),
             diagrams: svgs,
-            errorMessage: getMessages(args.language).renderer.mermaidError
+            errorMessages: diagramErrorMessages(args)
         }));
     }
     const content = createMarpPdfExportContent(slides, rendered.css);
     if (!content) throw new Error('Marp document contains no slides.');
     // エラー表示はエディターのMarpプレビューと同じ配色・余白にする。正常な図の既存出力を変えないよう、失敗時だけ追加する。
-    const css = hasDiagramError ? `${content.css}\n${MARP_MERMAID_ERROR_CSS}` : content.css;
+    const css = [content.css, ...[...failedKinds].map(marpDiagramErrorCss)].join('\n');
     return { html: content.html, css };
 }
 
@@ -1602,9 +1653,10 @@ export async function convertMergedExclusive(
     }
 }
 
-/** 変換で共有するMermaid描画ページとブラウザーを閉じる。未起動の場合は何もしない。 */
+/** 変換で共有する図（Mermaid・PlantUML）の描画ページとブラウザーを閉じる。未起動の場合は何もしない。 */
 export async function closeConversionResources(): Promise<void> {
     await closePeleRenderer();
+    await closePlantUmlRenderer();
     await closePdfBrowser();
 }
 

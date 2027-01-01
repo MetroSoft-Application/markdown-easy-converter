@@ -92,7 +92,7 @@ function readCodeLanguage(preAttributes: string, inner: string): string {
  */
 const VISIBLE_ATTRIBUTES = new Set([
     'href', 'src', 'alt', 'title', 'style', 'align', 'width', 'height', 'border', 'colspan', 'rowspan',
-    'start', 'type', 'reversed', 'class', 'data-mve-image-align', 'data-mermaid-source', 'checked', 'disabled', 'open',
+    'start', 'type', 'reversed', 'class', 'data-mve-image-align', 'data-mermaid-source', 'data-plantuml-source', 'checked', 'disabled', 'open',
     // ページ内リンクの移動先（id）、字形を変え得る言語指定（lang）、文字方向、旧来の表示属性。
     'id', 'lang', 'dir', 'valign', 'bgcolor', 'color', 'face', 'size', 'value',
     // `pre`へ移したコードの言語名（構文強調の色を決める）。
@@ -359,6 +359,7 @@ function replaceElements(html: string, opener: RegExp, tag: string, replace: (st
  * HTMLを使わずに意味を表す記法（または元の記法の文字）へ写すため、表示は違っても変換の誤りではない。
  * - タスクリストのチェックボックス（Markdown）と、項目の文字`[ ]`・`[x]`（Textile）。
  * - Mermaidの図（Markdown）と、言語名mermaidのコードブロック（Textileの`bc(mermaid).`）。図のソースとコードの本文を比べる。
+ * - PlantUMLの図（Markdown）と、言語名plantuml・pumlのコードブロック（Textile）。Mermaidと同じ比べ方をする。
  * - 数式（Markdown）と、ソースの文字（インラインは`$…$`の文字、ブロックは言語名mathのコードブロック）。
  * - 目次（Markdownの`[TOC]`の一覧）と、目次の指定の文字`[TOC]`（Textile）。
  * - ページ区切り（Markdownの`<!-- pagebreak -->`の区切り表示）と、表示されないコメント（Textile）。
@@ -376,6 +377,8 @@ function canonicalizeMeaning(html: string): string {
     }).replace(/(<li\b[^>]*>\s*)\[X\]/g, '$1[x]');
     result = result.replace(/<div class="diagram-block mermaid" data-mermaid-source="([^"]*)"[^>]*><\/div>/g, (whole, source: string) =>
         `<pre class="mermaid"><code class="mermaid">${escapeText(decodeSource(source))}</code></pre>`);
+    result = result.replace(/<div class="diagram-block plantuml" data-language="(plantuml|puml)" data-plantuml-source="([^"]*)"[^>]*><\/div>/g,
+        (whole, language: string, source: string) => `<pre class="${language}"><code class="${language}">${escapeText(decodeSource(source))}</code></pre>`);
     result = replaceElements(result, /<span class="math-(?:node|error)( math-block)?" data-math-source="([^"]*)"[^>]*>/g, 'span', (start) => {
         const source = decodeSource(start[2]);
         return start[1] ? `<pre class="math"><code class="math">${escapeText(source)}</code></pre>` : escapeText(`$${source}$`);

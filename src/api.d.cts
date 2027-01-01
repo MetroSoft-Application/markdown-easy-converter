@@ -26,11 +26,11 @@ export interface RenderingSettings {
     language?: 'ja' | 'en' | 'zh-cn' | 'ko' | 'fr' | 'de' | 'es';
     /** Heading color. Default: `dark`. */
     editorTheme?: 'light' | 'dark';
-    /** Default: `auto`. */
+    /** Theme of Mermaid and PlantUML diagrams. Default: `auto`. */
     mermaidTheme?: 'auto' | 'default' | 'dark' | 'neutral';
     /** Mermaid font size, 8-48. */
     mermaidFontSize?: number;
-    /** CSS font stack for HTML text and Mermaid diagrams. */
+    /** CSS font stack for HTML text and Mermaid and PlantUML diagrams. */
     previewFontFamily?: string;
     /** `auto` removes YAML front matter, `render` keeps it in the document. Default: `auto`. */
     frontMatter?: 'auto' | 'render';

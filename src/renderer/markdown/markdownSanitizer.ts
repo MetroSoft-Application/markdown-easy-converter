@@ -28,6 +28,7 @@ export function sanitizeRenderedMarkdown(
             "data-mve-short-value-label",
             "data-mve-text-color",
             "data-mermaid-source",
+            "data-plantuml-source",
             "data-math-source",
             "data-copy-code",
             "data-language",

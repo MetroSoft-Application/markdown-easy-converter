@@ -1,12 +1,12 @@
 /**
  * @fileoverview src/ の変換ソースから、配布する Node.js CLI と描画資産を dist/ へビルドする。
- * CLI 本体、ライブラリの入口と型定義、埋め込みフォント付き CSS、Markdown レンダラー、Mermaid ワーカー、置換ワーカーを生成し、
+ * CLI 本体、ライブラリの入口と型定義、埋め込みフォント付き CSS、Markdown レンダラー、Mermaid ワーカー、PlantUML エンジン、置換ワーカーを生成し、
  * 同梱した依存のライセンス原文を dist/third-party-licenses/ へ複製する。
  */
 import * as esbuild from 'esbuild';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { chmod, copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 /** 作業ディレクトリに左右されないリポジトリのルート。 */
@@ -58,6 +58,23 @@ buildResults.push(await esbuild.build({
   target: ['chrome120'],
   minify: true,
   sourcemap: false,
+  metafile: true,
+  logLevel: 'info'
+}));
+/** 同梱したテーマの作者。ライセンスの区分ごとに、third-party-licenses/README.md へ書く。 */
+const plantUmlThemeAuthors = { MIT: new Set(), Apache: new Set() };
+/** PlantUML の図がある文書でだけ、隔離ページへ読み込む。Graphviz が参照する url は Node.js 用の分岐で、ブラウザーでは実行されない。 */
+buildResults.push(await esbuild.build({
+  entryPoints: [path.join(srcdir, 'runtime', 'plantUmlEngine.ts')],
+  outfile: path.join(outdir, 'plantuml-engine.js'),
+  bundle: true,
+  platform: 'browser',
+  format: 'iife',
+  target: ['chrome120'],
+  external: ['url'],
+  plugins: [{ name: 'plantuml-themes', setup: (build) => build.onLoad({ filter: /[\\/]@plantuml[\\/]core[\\/]themes\.js$/ },
+    async ({ path: file }) => ({ contents: selectPlantUmlThemes(await readFile(file, 'utf8')) })) }],
+  minify: true,
   metafile: true,
   logLevel: 'info'
 }));
@@ -173,6 +190,29 @@ async function stripLegacyFontFormats(cssPath) {
 }
 
 /**
+ * PlantUML のテーマから、配布できるものだけを残す。テーマは本体と別の作者が書き、ライセンスを先頭の宣言に持つ。
+ * 宣言が空のものは、@plantuml/core 全体のライセンス（MIT）に従うとみなす。
+ * @param {string} source - @plantuml/core の themes.js。1テーマが1行の代入になっている。
+ * @returns {string} GPL のテーマ sunlust を除いたソース。
+ * @throws 形式が変わった場合と、知らないライセンスのテーマが加わった場合。気づかずに配布しないようにする。
+ */
+function selectPlantUmlThemes(source) {
+  let count = 0;
+  const selected = source.replace(/^g\.PLANTUML_THEMES\["([^"]+)"\]=(".*");$/gm, (line, name, json) => {
+    count += 1;
+    if (name === 'sunlust') return '';
+    const theme = JSON.parse(json);
+    const license = /^license:[ \t]*(.*)$/m.exec(theme)?.[1].trim() ?? '';
+    const author = (/^author:[ \t]*(.*)$/m.exec(theme)?.[1].trim() ?? '').replace(/^\[([^\]]+)\].*$/, '$1');
+    if (license && license !== 'MIT' && !license.startsWith('Apache')) throw new Error(`PlantUML theme ${name} has an unknown license: ${license}`);
+    if (author) plantUmlThemeAuthors[license.startsWith('Apache') ? 'Apache' : 'MIT'].add(author);
+    return line;
+  });
+  if (count === 0) throw new Error('No PlantUML themes were found in themes.js.');
+  return selected;
+}
+
+/**
  * 各 esbuild 出力に含まれる依存のライセンス原文を、同じ配布物内へ複製する。
  * metafileの相対パスはesbuildの既定absWorkingDirであるprocess.cwd()基準のため、別ディレクトリから
  * importされた場合(VS Code拡張のビルドなど)も同じ基準で解決する。依存を1件も検出できない場合は
@@ -218,6 +258,19 @@ async function writeThirdPartyLicenses(inputPaths) {
 
   if (missing.length > 0) {
     throw new Error(`Bundled dependencies have no license text: ${missing.join(', ')}`);
+  }
+  // @plantuml/core はほかのソフトウェアと図柄を取り込んで配布しているが、それぞれのライセンス原文を含まない。
+  if ([...packages.values()].some((installedPackage) => installedPackage.name === '@plantuml/core')) {
+    const source = path.join(root, 'licenses', 'plantuml-core');
+    await cp(source, path.join(licenseRoot, 'plantuml-core-components'), { recursive: true });
+    notices.push('', 'Components inside `@plantuml/core`:', '',
+      '- **Viz.js 3.24.0** — MIT: `plantuml-core-components/viz-js.txt`. Source: https://github.com/mdaines/viz-js',
+      '- **Graphviz 14.1.1** — EPL-1.0: `plantuml-core-components/graphviz.txt`. Distributed in object code form, unmodified by this project. Source: https://gitlab.com/graphviz/graphviz/-/tree/14.1.1',
+      '- **Expat** — MIT: `plantuml-core-components/expat.txt`. Source: https://github.com/libexpat/libexpat',
+      '- **Open Iconic** — MIT: `plantuml-core-components/open-iconic.txt`. Source: https://github.com/iconic/open-iconic',
+      `- **Themes** by ${[...plantUmlThemeAuthors.MIT].join(', ')} — MIT, or no other license stated: see the license of \`@plantuml/core\`. Source: https://github.com/plantuml/plantuml`,
+      `- **Themes** by ${[...plantUmlThemeAuthors.Apache].join(', ')} — Apache-2.0: \`plantuml-core-components/apache-2.0.txt\`. Source: https://github.com/plantuml/plantuml`,
+      '- **Twemoji graphics**, Copyright Twitter, Inc and other contributors — CC-BY-4.0: `plantuml-core-components/twemoji-graphics.txt`. Converted to path data by PlantUML. Source: https://github.com/twitter/twemoji');
   }
   await writeFile(path.join(licenseRoot, 'README.md'), `${notices.join('\n')}\n`, 'utf8');
 }
